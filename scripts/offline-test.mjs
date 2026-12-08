@@ -2591,17 +2591,20 @@ async function main() {
       const twice = bridge.decidePermission({ permissionId: pending.permissionId, decision: 'approved' })
       check('deciding twice is rejected', twice.ok === false && twice.code === 'permission_not_pending', JSON.stringify(twice))
 
-      // 27b. A second request while one is pending supersedes the old card (old -> cancelled).
+      // 27b. A second request while one is pending queues alongside the first (multi-pending FIFO).
       seed()
       const busyBridge = makeBridge()
       const first = busyBridge.handlePermissionRequest(request())
       const second = busyBridge.handlePermissionRequest(request())
-      const superseded = await first
-      check('new request supersedes old pending with cancelled', superseded.decision === 'cancelled' && superseded.decidedBy === 'superseded', JSON.stringify(superseded))
-      check('second request becomes the active pendingPermission', busyBridge.listPermissions('agent-a').pending.length === 1)
+      const queued = busyBridge.listPermissions('agent-a').pending
+      check('two concurrent requests stay pending in FIFO queue', queued.length === 2 && queued[0].permissionId !== queued[1].permissionId, JSON.stringify(queued))
+      const decideSecond = busyBridge.decidePermission({ permissionId: queued[1].permissionId, decision: 'approved' })
+      check('deciding second pending by permissionId succeeds without disturbing first', decideSecond.ok === true && busyBridge.listPermissions('agent-a').pending.length === 1 && busyBridge.listPermissions('agent-a').pending[0].permissionId === queued[0].permissionId)
+      const secondOutcome = await second
+      check('second request resolves as approved', secondOutcome.decision === 'approved' && secondOutcome.decidedBy === 'panel', JSON.stringify(secondOutcome))
       busyBridge.cancelPendingPermissions('cancel')
-      const cancelled = await second
-      check('cancel clears the pending queue', cancelled.decision === 'cancelled' && cancelled.decidedBy === 'cancel', JSON.stringify(cancelled))
+      const cancelled = await first
+      check('cancel clears remaining pending queue', cancelled.decision === 'cancelled' && cancelled.decidedBy === 'cancel', JSON.stringify(cancelled))
       check('cancel records the decision', busyBridge.state.jobs[jobId].lastPermission?.decidedBy === 'cancel')
 
       // 27c. No decision → timeout rejection, still audited.
@@ -3240,7 +3243,7 @@ async function runPermissionBoundaryT31Cases() {
       check('pendingPermission stays intact when allow_once is missing', bridge.listPermissions('agent-a').pending.length === 1)
       check('lastPermission is not written when allow_once is missing', !bridge.state.jobs[jobId].lastPermission)
 
-      // 2b: with allow_once present, allow_once is explicitly chosen over allow_always
+      // 2b: with allow_once present alongside always-only card, allow_once is explicitly chosen by permissionId
       const reqWithOnce = bridge.handlePermissionRequest({
         sessionId,
         toolCallId: 'tc-with-once',
@@ -3251,9 +3254,9 @@ async function runPermissionBoundaryT31Cases() {
           { optionId: 'allow-once', kind: 'allow_once', name: 'Allow once' },
         ],
       })
-      const supersededOld = await reqAlwaysOnly
-      check('new request supersedes always-only card as cancelled', supersededOld.decision === 'cancelled' && supersededOld.decidedBy === 'superseded', JSON.stringify(supersededOld))
-      const pendingOnce = bridge.listPermissions('agent-a').pending[0]
+      const pendingList = bridge.listPermissions('agent-a').pending
+      check('always-only card stays queued alongside new allow_once card', pendingList.length === 2 && pendingList[0].permissionId === pendingAlways.permissionId, JSON.stringify(pendingList))
+      const pendingOnce = pendingList[1]
       const okOnce = bridge.decidePermission({
         permissionId: pendingOnce.permissionId,
         decision: 'approved',
@@ -3262,6 +3265,9 @@ async function runPermissionBoundaryT31Cases() {
       check('decidePermission picks allow_once over allow_always', okOnce.ok === true && okOnce.optionId === 'allow-once', JSON.stringify(okOnce))
       const resolvedOnce = await reqWithOnce
       check('resolved outcome carries allow-once optionId', resolvedOnce.optionId === 'allow-once', JSON.stringify(resolvedOnce))
+      bridge.cancelPendingPermissions('cancel')
+      const cancelledAlways = await reqAlwaysOnly
+      check('remaining always-only card is cancelled on cleanup', cancelledAlways.decision === 'cancelled' && cancelledAlways.decidedBy === 'cancel', JSON.stringify(cancelledAlways))
       await bridge.dispose()
     } finally {
       rmSync(dir, { recursive: true, force: true })

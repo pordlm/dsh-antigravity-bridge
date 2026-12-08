@@ -271,6 +271,18 @@ profile 的启用/重载由队长部署；实现阶段只做构建与离线挂�
 - **重载/退出/取消**：`cancelStalePermissions()` 把加载时的 pending 置 `cancelled`（`decidedBy='restart'`），`dispose()` 置 `cancelled`（`decidedBy='shutdown'`），`cancelJob` 置 `cancelled`（`decidedBy='cancel'`）——一律留痕，不静默丢弃。
 - **视图**：`antigravity_read`/`antigravity_list` 在存在时返回 `pendingPermission` 与 `lastPermission`（无则字段缺席）；`antigravity_wait` 超时遇 pending 时返回 `permissionPending` 与 `pendingCount`，提示「等人类在面板决定」。面板卡片显示标题/工具/选项/到期时间，并禁用重复点击。
 
+### 侧栏运行时策略切换（0.6.7）
+
+- **全局 RPC 与优先级**：新增 `permissionPolicyGet` / `permissionPolicySet`（均在 `GLOBAL_METHODS`、无 `agent` 形参、不暴露给模型工具），在侧栏「Antigravity CLI 状态」卡片内切换「手动确认（`ask`）/ 自动允许（`allow_once`）」。生效优先级：`permission-policy.json`（`version: 1` 原子写入，落盘失败不改内存策略；损坏/非法时告警并回退） → 静态配置（`cordis.patch.yml`）→ 默认 `reject`。
+- **在途隔离与进程代次**：切档仅影响新到达的 `session/request_permission`；已在途的 `pendingPermission` 保留入队时的 `policy` 与 `policySource`、保留原超时定时器，不被追溯自动放行；`failJob` 结算残留待审（`decidedBy='prompt_failed'`），`AcpClient` 按 `childGeneration` 丢弃已退出旧子进程的晚到回包，策略变更写入 `permission-audit.jsonl`（含 `previousPolicy`/`newPolicy`/`source`/`timestamp`/`callerAgentId`/`scope`）。
+
+### AGY 内部子代理权限归属与边界（0.6.7，情况 A 实测）
+
+- **真机定性（情况 A：同 session）**：基于 `agy.exe 1.5.21` 真机实验（证据见工作区 `antigravity-bridge/notes/EXPERIMENT-B-subagent-permission.md`），主代理通过 `invoke_subagent` 派生的内部子代理在调用 `write_file` 等受保护操作时，ACP `session/request_permission` 携带的 **`sessionId` 与父 Job `conversationId` 完全相同**，子代理身份仅体现在 `toolCallId` 前缀（`<subagentConversationId>:<callId>`）。因此 `Bridge.jobForSession(request.sessionId)` 直接命中父 Job，审批卡片正常挂在父 Job 上并写入 `permission-audit.jsonl`。
+- **不引入猜测映射与如实展示**：鉴于情况 A 成立，桥侧不引入额外的 `childSessionId -> parentJobId` 映射层，也不按「最近一个 job」猜测父归属；面板卡片如实展示请求体的 `toolCallId`、`ownerAgentId` 与 `conversationId`（无独立父链字段时不伪造子代理来源标签）。
+- **`allow_once` 需 `prompt` 非空限制**：`lib/acp.js` 在 `permissionPolicy === 'allow_once'` 分支下要求 `this.sessions.get(sessionId)?.activePrompt` 非空才会选 `allow_once`。情况 A 下因共享父 `sessionId` 而命中 `activePrompt`；但若后续 CLI 版本或异常场景改为独立 `sessionId` 且无本地 `activePrompt`，`allow_once` 同样会退回拒绝/取消（`ask` 下则按 `no_job` fail-closed），不可误以为子代理在 `allow_once` 下天然无条件放行。
+- **单 Job 多待审队列（0.6.8 已支持）**：自 `0.6.8` 起 `Bridge` 为每个 Job 维护 FIFO `pendingPermissions[]` 队列，新请求不再将旧卡置 `superseded`，全链路按精确 `permissionId` 寻址并保留 `pendingPermission` 队首投影。
+
 ## MCP 双向桥（0.6.0，默认关闭）
 
 ### 注入方向（bridge → agy）
@@ -561,3 +573,13 @@ agy 权限批准），不能调用当前 DSH 会话注册的工具。
 `--no-embedded`、`--no-resume`、持久会话、权限请求、挂起、写入合成文件等；
 所有输出只落在临时目录。`ag_steps.py`/`probe_dump.py` 是旧的桌面 SQLite 排查
 脚本，不属于 ACP 通道。
+
+## 薄 Subagent Provider（0.7.0，默认关闭）
+
+- **挂载方式与包根导入**：`lib/index.js` 保持必选 `inject = ['tools', 'agents', 'workingDirectory']` 不变；仅在 `subagentProvider.enabled === true` 时通过 `ctx.get('subagents')` 可选探测，并从包根 `@deepseek-ai/dsh-subagent`（严禁 `/out-of-process` 子路径）动态加载 `NO_START_CAPABILITIES`、`assertPositiveFinite`、`assertUsableCwd`、`settleRunResult`、`subprocessRunHandle`。包缺失或无 `registerProvider` 时安全跳过、不阻塞主插件。
+- **`dsh-tool-subagent` 合法挂载**：Provider 声明 `capabilities = NO_START_CAPABILITIES` 与 `inheritsParentContext = false`。最小合法挂载为 `{ provider: 'antigravity-acp', toolName: 'subagent_antigravity', maxDepth: 'provider-managed' }`；**禁止**配置 `agentOptions`（含 `{}`）、`modelSelection: true`、数字 `maxDepth`（含 `0`）或省略 `maxDepth`。
+- **配置段（`subagentProvider`）**：
+  - `enabled`（默认 `false`）、`providerName`（默认 `'antigravity-acp'`）、`model`（默认 `''`）、`effort`（默认 `''`）
+  - `startTimeoutMs`（默认 `30000`）、`runTimeoutMs`（默认 `300000`）、`cancelGraceMs`（默认 `1500`）、`teardownGraceMs`（默认 `5000`）、`maxConcurrentRuns`（默认 `2`）
+- **隔离进程与审批载体**：每次 activation 独立起 `AcpClient`（优先 `ctx.subprocess.spawn`，回退 `child_process.spawn` 并过滤 `DSH_*`/凭据），`teardown` 通过 `closeAsync` 等待真实进程退出；审批通过 Bridge 内存 `externalRunCarriers` 复用 `0.6.8` 多待审队列、live 策略权威与 `permission-audit.jsonl`（附加 `runId`），不落 `state.json`、`suppressWake: true` 不双投递。
+- **启动终检与结果语义**：`model` 与 `effort` 走 `session/set_config_option` 两步设置（`effort` 基于 `model` 生效后快照）并在发 `session/prompt` 前做双项回读终检；仅取本轮 assistant 文本，非 `completed` 时提供脱敏 `diagnostic`（≤4096 UTF-8 bytes）。

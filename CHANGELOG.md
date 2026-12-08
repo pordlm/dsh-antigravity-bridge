@@ -5,6 +5,60 @@ All notable changes to `@pordlm/dsh-antigravity-bridge` will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-08
+
+### Added
+
+- **薄 Subagent Provider（`antigravity-acp`，`lib/subagent-provider.js`）**：
+  - 通过包根 `@deepseek-ai/dsh-subagent` 动态可选加载契约 helper（缺失时安全跳过、零影响主插件），在 `subagentProvider.enabled === true` 且 `ctx.get('subagents')` 可用时 via `ctx.effect` 注册 `antigravity-acp`（`NO_START_CAPABILITIES` / `inheritsParentContext=false`）。
+  - 每次激活派生独立 `AcpClient` 子进程，强制 `mcpServers: []`、`scrubEnv: true`、并发上限 `maxConcurrentRuns`（同步占位 + 失败/取消防泄漏）与有界启动超时；执行 `configOptions` 两步设置与发送 `prompt` 前双项回读终检。
+  - 落地 `settleRunResult` 扁平化结果、`requestCancel`（已结算 run 幂等跳过）、`teardown`（排空残留待审并调用 `closeAsync`）、显式 `stopReason` 映射（含 `refusal` 区分 `permission_denied` / `refusal`）、≤4096 UTF-8 bytes 脱敏 `diagnostic` 及白名单结构化日志。
+- **ACP 受管派生与异步退出（`lib/acp.js`）**：
+  - 支持 `ctx.subprocess` 可选托管派生与 `scrubEnv` 凭据环境变量过滤；新增 `closeAsync`（有界 `SIGTERM`→`SIGKILL` 与真实退出 quiescence），同步 `close()` 保持零回归。
+- **Bridge 内存审批载体（`lib/bridge.js`）**：
+  - `defaultConfig` 新增 `subagentProvider` 段（默认 `enabled: false`）与正有限校验；新增仅驻留内存的 `externalRunCarriers`（`registerExternalRunCarrier` / `releaseExternalRunCarrier`、`suppressWake=true`、不落 `state.json`），全面接入 0.6.8 多待审队列、有效策略权威、`permissionAutoState`/`setPermissionAuto`/`extendPermissionAuto` 与带 `runId` 的审计记录。
+
+### Docs
+
+- 更新 `README.md` 与 `docs/DETAIL.md`（补充 `dsh-tool-subagent` 合法挂载示例与边界说明），同步 `docs/RELAY-GUIDE.md` 便携包条目计数与版本示例。
+
+## [0.6.8] - 2026-12-08
+
+### Added
+
+- **单 Job 多待审队列（R6）**：
+  - 每个 job 维护 FIFO `pendingPermissions[]` 队列，新权限请求直接入队，不再将旧卡置 `superseded`，各自拥有独立 waiter 与超时定时器；保留 `pendingPermission` 队首投影与 `permissionPending` 标记（`desktop` 传输下不抹掉观测器标记）。
+  - `jobByPermissionId` / `finishPermission` / `decidePermission` 与 `applyNativeApproval` 轮询全链路按精确 `permissionId` 寻址；`scope='kind'|'all'` 与切档 `allow_once` 仅影响后续新请求，不追溯放行队列中已有旧卡。
+  - 新增 `drainJobPendingPermissions` 接入 `completeJob('turn_end')`、`failJob('prompt_failed')` 与 `cancelJob('cancel')`；`cancelStalePermissions` 兼容旧单槽并逐条结算清空。
+  - `view` / `publicView` 在非空时输出 `pendingPermissions[]`（空时省略）；`antigravity_read` 多条待审时标明总条数；面板按 `permissionId` 保持选卡、审批后自动选中下一条，全局待审列表每条独立渲染。
+- **侧栏「恢复默认」入口**：
+  - 在侧栏「Antigravity CLI 状态」卡片授权方式行内、策略按钮之后新增「恢复默认」按钮（仅 `source === 'runtime_override'` 时显示），调用 `permissionPolicySet({ clear: true })` 清除运行时覆盖并切回配置文件/默认策略，失败显示中文错误且不改本地态；`locale` 新增 `cli.permissionPolicyReset`。
+
+### Docs
+
+- 修正 `README.md` 与 `docs/RELAY-GUIDE.md` 中的陈旧测试计数与版本数字。
+
+## [0.6.7] - 2026-12-08
+
+### Added
+
+- **Sidebar 权限策略运行时切换（0.6.7-A）**：
+  - 在侧栏「Antigravity CLI 状态」卡片内新增全中文「授权方式：手动确认 / 自动允许」切换控件与当前来源展示（运行时覆盖 / 配置文件 / 默认），不暴露给模型工具。
+  - 新增全局 RPC `permissionPolicyGet` / `permissionPolicySet`（加入 `GLOBAL_METHODS`、无 `agent` 形参）；新增 `permission-policy.json`（`version: 1`）原子持久化（含 `randomUUID()` 临时文件与失败清理），落盘失败不改内存策略，损坏或非法时告警并回退静态配置/默认 `reject`；策略变更写入 `permission-audit.jsonl`（含 `previousPolicy`/`newPolicy`/`source`/`timestamp`/`callerAgentId`/`scope`）。
+  - 会话面板 `permissionCard` 与全局待审卡均展示入队时的生效策略与来源；切档仅影响后续新请求，已在途待审保持原决策、不被追溯自动放行。
+
+### Fixed
+
+- **权限队列与 ACP 子进程边界加固（R1–R4）**：
+  - `Bridge` 构造时无条件安装 `permissionDecider`，支持运行期从 `reject`/`allow_once` 无重启切到 `ask`。
+  - `Bridge.failJob` 结算残留待审（`decidedBy='prompt_failed'`）；`finishPermission` 仅在命中活跃 waiter 或存在 pending 记录时写单条审计。
+  - `AcpClient` 绑定 `childGeneration` 丢弃已退出旧子进程的晚到交互回包；人类显式 `rejected` 优先匹配合法 `reject*` `optionId`，生命周期 `cancelled` 保持发 ACP `cancelled`。
+
+### Docs
+
+- **AGY 内部子代理权限归属实测与边界说明（0.6.7-D）**：
+  - 基于 `agy.exe 1.5.21` 真机实验（情况 A：同 session）补充 [docs/DETAIL.md](docs/DETAIL.md) 与 [docs/RELAY-GUIDE.md](docs/RELAY-GUIDE.md)，明确子代理共用父 Job ACP `sessionId`（`toolCallId` 前缀 `<subagentConversationId>:<callId>`）、卡片如实展示不做猜测映射、`allow_once` 要求在途 `activePrompt` 非空及单 Job 单待审（多待审留待 `0.6.8`）等边界限制。
+
 ## [0.6.6] - 2026-12-03
 
 ### Changed

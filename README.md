@@ -89,6 +89,14 @@ Web 面板挂载于 DSH 侧栏，集成 CLI 状态与登录入口、模型目录
 | `mcpServers` | `[]` | 透传给 `agy` 的 stdio MCP server 列表；解析期非法报 `AGY_MCP_CONFIG_INVALID`（不回显 env 值）。 |
 | `mcpScope` | `''` | 同仓只读 MCP server 的 owner 过滤（`^[a-zA-Z0-9._-]{1,64}$`）；空则仅启用聚合工具。 |
 
+| Subagent Provider 键（0.7.0） | 默认值 | 说明 |
+| --- | --- | --- |
+| `subagentProvider.enabled` | `false` | Opt-in 开关；启用后经 `ctx.subagents.registerProvider` 注册独立 `antigravity-acp` Provider。 |
+| `subagentProvider.providerName` / `model` / `effort` | `'antigravity-acp'` / `''` / `''` | Provider 名称与可选模型/思考档位（`configOptions` 两步设置与双项回读终检）。 |
+| `subagentProvider.startTimeoutMs` / `runTimeoutMs` / `cancelGraceMs` / `teardownGraceMs` / `maxConcurrentRuns` | `30000` / `300000` / `1500` / `5000` / `2` | 启动超时、运行超时、取消宽限、退出宽限与并发独立子进程上限。 |
+
+> `dsh-tool-subagent` 合法最小挂载：`{ provider: 'antigravity-acp', toolName: 'subagent_antigravity', maxDepth: 'provider-managed' }`（禁止 `agentOptions`、`modelSelection: true`、数字 `maxDepth` 或省略 `maxDepth`）。细节见 [docs/DETAIL.md](docs/DETAIL.md)。
+
 ## 工具清单（11 个）
 
 | 工具名 | 作用 |
@@ -108,6 +116,7 @@ Web 面板挂载于 DSH 侧栏，集成 CLI 状态与登录入口、模型目录
 ## 权限审批
 
 - `permissionPolicy` 三档为 `reject`（默认）、`allow_once`（仅选 `allow_once`，绝不升级 `allow_always`）、`ask`。`ask` 把权限请求转人工：主路径在 turn 内调 DSH 原生审批 UI（`decidedBy='native-approval'`），兜底由只读 `antigravity_permission`（`action="list"`）查看；侧栏全局待审四按钮走 `permissionRespond` 对应 `once` / `kind`（当前 job 内生效，终态清除） / `all`（本会话生效，可随时关闭） / `reject`。
+- **侧栏运行时切换（0.6.7+）**：在侧栏「Antigravity CLI 状态」卡片内可直接切换「手动确认 / 自动允许」（通过全局 RPC `permissionPolicyGet` / `permissionPolicySet`，不暴露给模型工具），优先级为 `permission-policy.json`（原子写入，含 `version: 1`） → `cordis.patch.yml` → 默认 `reject`。切档只影响后续新请求；已在途的待审卡片保留入队时的生效策略与来源，不被追溯自动放行，所有策略变更写入 `permission-audit.jsonl`。
 - `permissionTimeoutMs` 默认 `120000`（`0` 关闭），超时按拒绝且 `decidedBy='timeout'`；审计写 `permission-audit.jsonl`（超 5 MB 轮转）；重载/退出/取消 job 时 pending 作废（`restart`/`shutdown`/`cancel`）；全局 RPC 签名只保留 `(request)`，`requireOwner: true` 无调用方身份时一律 fail-closed 拒绝。细节见 [docs/DETAIL.md](docs/DETAIL.md)。
 
 ## Headless 一次性执行
@@ -167,7 +176,7 @@ Web 面板挂载于 DSH 侧栏，集成 CLI 状态与登录入口、模型目录
 
 ## 测试与验证
 
-自动化验证均离线可复现（基于 `scripts/mock-agy-acp.mjs` 与 `AGUIA_FAKE_SCENARIO` 替身驱动；`npm run isolation-test` 为 `offline-test` 别名）。**改前端源码（`client/locale.js`、`client/panel.js`、`lib/web-remote.js`）后必须运行 `node scripts/build-client.mjs` 重建 `client/index.js` bundle**。基线：`offline-test` **462** 例、`headless-test` **53** 例、`tool-call-bridge-test` **64** 例、`desktop-test` **61** 例、`machine-identity-test` **11** 例、`output-check` **11 个工具 / 79 项检查**、`ui-gate` **10 pass / 1 既有失败**。
+自动化验证均离线可复现（基于 `scripts/mock-agy-acp.mjs` 与 `AGUIA_FAKE_SCENARIO` 替身驱动；`npm run isolation-test` 为 `offline-test` 别名）。**改前端源码（`client/locale.js`、`client/panel.js`、`lib/web-remote.js`）后必须运行 `node scripts/build-client.mjs` 重建 `client/index.js` bundle**。基线：`offline-test` **464** 例、`headless-test` **53** 例、`tool-call-bridge-test` **64** 例、`desktop-test` **61** 例、`machine-identity-test` **11** 例、`output-check` **11 个工具 / 84 项检查**、`ui-gate` **10 pass / 1 既有失败**。
 
 ```powershell
 node scripts/build-client.mjs --check
@@ -190,7 +199,7 @@ node scripts/build-portable.mjs --verify-only
 
 ## 版本与 License
 
-当前版本：**`0.6.6`**。完整变更历史见 [CHANGELOG.md](CHANGELOG.md)。MIT License。
+当前版本：**`0.7.0`**。完整变更历史见 [CHANGELOG.md](CHANGELOG.md)。MIT License。
 
 Copyright (c) 2026 pordlm
 

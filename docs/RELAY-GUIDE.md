@@ -177,29 +177,30 @@ antigravity_send({ transport: 'desktop', message: '...', path_refs: [...] })
 ```powershell
 node scripts/build-client.mjs --check            # bundle 漂移门禁（不写盘）
 node scripts/machine-identity-test.mjs      # 11
-node scripts/offline-test.mjs               # 462（含并发隔离、原生审批/自动审批、t31 人机边界、全局权限 RPC 签名回归、MCP 注入/同仓 server、日志轮转）
+node scripts/offline-test.mjs               # 464（含并发隔离、原生审批/自动审批、t31 人机边界、全局权限 RPC 签名回归、MCP 注入/同仓 server、日志轮转）
 node scripts/headless-test.mjs              # 53（假 agy --print：argv 形状/超时/截断/环境过滤/续写）
 node scripts/round2-test.mjs                # 21  （加 --live 才连真机）
 node scripts/tool-call-bridge-test.mjs      # 64
 node scripts/desktop-test.mjs               # 61
 node scripts/catalog-test.mjs               # PASS
-node scripts/wake-member-test.mjs           # 17（含唤醒失败退避重试/重启补投/结构性原因不消耗预算/不重发 prompt）
+node scripts/wake-member-test.mjs           # 18（含唤醒失败退避重试/重启补投/结构性原因不消耗预算/不重发 prompt）
 node scripts/thought-test.mjs               # 8
 node scripts/schema-check.mjs               # 11
 node scripts/output-check.mjs                  # 11/11 tools（84 checks）
 node scripts/wait-progress-test.mjs            # PASS
 node scripts/tool-scope-test.mjs               # PASS
 node scripts/ui-gate.mjs                       # 10 pass / 1 known
-node scripts/build-portable.mjs --verify-only  # ENTRIES=38 VERSION=0.6.6
+node scripts/build-portable.mjs --verify-only  # ENTRIES=39 VERSION=0.7.0
 ```
 
-打包：`node scripts/build-portable.mjs` → `dist/pordlm-dsh-antigravity-bridge-0.6.5.zip`（36 条目，含 LICENSE / `lib/uia-driver.ps1` / CHANGELOG）。
+打包：`node scripts/build-portable.mjs` → `dist/pordlm-dsh-antigravity-bridge-0.7.0.zip`（39 条目，含 LICENSE / `lib/uia-driver.ps1` / CHANGELOG）。
 
 ---
 
 ## 11. 常见故障
 
 - **侧栏面板看不到待审卡片**：0.6.3 起待审列表是**全局**的（不依赖 DSH 会话绑定），面板打开即调 `permissionList`（不带 sessionId），卡片同时显示 DSH 会话 id 与 ACP conversationId；若仍为空，用只读工具 `antigravity_permission`（`action="list"`）核对服务端待审数量。0.6.4 起 `permissionList`/`permissionRespond` 是**全局 RPC**（描述符不带 agent 作用域），无会话绑定时也可调用；若出现 `request_failed`，说明部署的仍是 0.6.3 之前的 bundle，重装即可。**0.6.5 起这两个方法的签名只有 `request`**（不再有 `agent` 形参）：Typert 网关按形参名推断 SRC 描述符，留着 `agent` 会让全局方法在网关侧重新要求 `agentId`；`permissionAuto` 仍保留 `(agent, request)`。决策审计仍记录 owner 与对话 id，并新增本次授权的 `scope`（`once`/`kind`/`all`）与 `callerAgentId`（面板路径为空串）。
+- **AGY 内部子代理权限归属（0.6.7，情况 A）**：真机实测 `agy 1.5.21` 内部子代理发出的 `session/request_permission` 共用父 Job 的 ACP `sessionId`（子代理身份体现在 `toolCallId` 前缀 `<subagentConversationId>:<callId>`），审批走父 Job 卡片；卡片如实展示请求体字段，不做 `childSessionId -> parentJobId` 猜测映射。注意：① `permissionPolicy='allow_once'` 在 `lib/acp.js` 中要求对应 `sessionId` 存在在途 `activePrompt` 才会放行，并非无条件放行；② 同一父 Job 同时仅保留 1 条待审（并发子代理同时请求时旧卡会被置 `superseded`），多待审队列留待 `0.6.8`。
 
 | 现象 | 原因 | 处置 |
 |---|---|---|
