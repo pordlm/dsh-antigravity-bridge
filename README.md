@@ -14,7 +14,7 @@
 - **并发隔离与 `agyMaxConcurrentPrompts`**：可选 `per-instance` 独立数据目录与 `--process-per-session` 消除多宿主 `session/new` 冲突，支持全局并发上限。
 - **`antigravity_run` headless 一次性执行**：直接运行 `agy --print --output-format stream-json` 返回文本与用量，不建 job、不写 state、不唤醒。
 - **MCP server 与 `mcpServers` 注入**：向 ACP 会话同源透传经严格校验的 stdio `mcpServers`，并随包提供 fail-closed 只读 stdio MCP server。
-- **原生 provider**：向 DSH 模型选择器注册原生 Gemini provider，通过 `agy acp` 执行纯文本增量多轮对话，与任务 job 独立。
+- **原生 provider**：向 DSH 模型选择器注册原生 Gemini provider，通过 `agy acp` 执行增量多轮对话（文本 + 图片输入，图片能力按 agy 协商），与任务 job 独立。
 - **桌面探测 / 桌面备用通道**：支持只读 UIA 窗口探测与 `pin` 固定，显式传 `transport="desktop"` 时走已固定窗口受控派发。
 
 ## 派遣与面板
@@ -28,7 +28,7 @@ Web 面板挂载于 DSH 侧栏，集成 CLI 状态与登录入口、模型目录
 
 1. **任务工具（持久 job）**：通过 11 个 `antigravity_*` 工具派发、等待、读取或取消持久 job；`antigravity_run` 另提供无状态一次性 headless 执行。
 2. **Web 面板（侧栏）**：与任务工具共用同一套 `Bridge`、job、owner 校验、附件 receipt 解析、取消与自动唤醒实现。
-3. **原生 provider**：在 DSH 模型选择器中直接使用 `agy acp` 纯文本多轮能力，会话账本（`native-sessions.json`）与任务 job（`state.json`）分离管理。
+3. **原生 provider**：在 DSH 模型选择器中直接使用 `agy acp` 多轮能力（文本 + 图片），会话账本（`native-sessions.json`）与任务 job（`state.json`）分离管理。
 
 ## 安装与启用
 

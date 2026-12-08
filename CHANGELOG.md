@@ -5,6 +5,16 @@ All notable changes to `@pordlm/dsh-antigravity-bridge` will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2026-12-08
+
+### Added
+
+- **原生模型通道支持图片输入（`lib/model-catalog.js`、`lib/model-adapter.js`、`lib/index.js`）**：按 ACP `initialize` 协商到的 `agentCapabilities.promptCapabilities.image` 动态声明模型 `inputModalities`（`['text','image']` 或 `['text']`），并把用户消息里的 `image` 块经 DSH 附件服务（`readImageRequest`，长边 ≤2048、≤4 MiB）转成 ACP `image` 块随 prompt 发送。
+- 只随最后一轮用户输入发送图片；历史旧图仅留文字占位，单轮上限 8 张；能力缺失/附件服务不可用时 fail-closed 零 prompt（`AGY_ACP_UNSUPPORTED_CONTENT`、`AGY_ACP_IMAGE_UNAVAILABLE`、`AGY_ACP_IMAGE_FAILED`）。
+
+### Docs
+
+- README / `docs/DETAIL.md` 更新原生 provider 能力描述（文本多轮 + 图片输入，文件附件仍不支持）。
 ## [0.8.0] - 2026-12-08
 
 ### Added
