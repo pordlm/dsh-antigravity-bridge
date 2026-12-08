@@ -5,6 +5,13 @@ All notable changes to `@pordlm/dsh-antigravity-bridge` will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.2] - 2026-12-08
+
+### Fixed
+
+- **同一轮里连续 `user` 消息会清空图片附件（`lib/model-adapter.js` `planRequest()`）**：原实现在每条 `role === 'user'` 消息上无条件执行 `trailingUserImages.length = 0`，而 DSH 会在真实用户消息之后追加 `time-context`、`dsh-mnemon` 记忆快照等纯文本 `user` 消息，导致本轮图片被清空——agy 只收到 `[图片：…]` 占位文字、没有 `image` 块，进而满盘 `read_file` 找文件。
+- 现在 `trailingUserImages` 与 `trailingUserParts` 语义对齐：同一轮连续 `user` 消息的图片与文本一并累积，只在 `assistant` 消息处清空。历史旧图仍然绝不重发；单轮 8 张上限、纯图片输入占位文本、能力缺失 fail-closed 行为均不变。
+
 ## [0.8.1] - 2026-12-08
 
 ### Added
