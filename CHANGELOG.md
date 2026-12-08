@@ -5,6 +5,29 @@ All notable changes to `@pordlm/dsh-antigravity-bridge` will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-08
+
+### Changed
+
+- **Subagent Provider 默认开启（`lib/bridge.js`）**：
+  - `subagentProvider.enabled` 缺省值由 `false` 改为 `true`（未显式配置时自动向 `ctx.subagents` 注册 `'antigravity-acp'` Provider）；显式设置 `subagentProvider: { enabled: false }` 仍可确定性关闭注册，非布尔或非普通对象配置维持 fail-closed 校验。
+  - **边界声明**：默认注册 `'antigravity-acp'` Provider 不等于自动向模型挂载 `subagent_antigravity` 工具；需在 DSH profile 中显式挂载 `@deepseek-ai/dsh-tool-subagent`（`provider: 'antigravity-acp'`、`toolName: 'subagent_antigravity'`、`maxDepth: 'provider-managed'`，且不覆盖既有 `antigravity-bridge` 配置块）。
+
+### Added
+
+- **R7 `acpToolBridgeAllowlist` 白名单配置化（`lib/model-adapter.js`、`lib/bridge.js`、`lib/index.js`）**：
+  - 新增独立可选配置键 `acpToolBridgeAllowlist`，默认 `['claim_task', 'update_task']`（与 `0.7.0` 默认路径在 `planRequest` / `resolveConfig` / `AgyAcpAdapter.stream` 下逐字节等价），保持 `acpToolBridge`（默认 `false`）纯布尔开关及 `permissionPolicy` / `acpPermissionPolicy` 默认 `'reject'` 不变。
+  - 默认短名 `claim_task` / `update_task` 继续兼容 `agent_teams_claim_task` / `agent_teams_update_task` 别名；自定义额外工具名严格按 `^[a-zA-Z0-9_.:-]{1,128}$` 精确全名匹配，支持空集 `[]`，非法输入 fail-closed 抛错。
+  - `renderToolBridgeCorrection` 对自定义工具名按字典序确定性输出；当 `acpToolBridge: true` 且显式白名单遗漏基线工具时启动输出 `ctx.logger?.warn` 告警。
+
+### Docs
+
+- 同步更新 `README.md`、`docs/DETAIL.md` 与 `docs/RELAY-GUIDE.md`（补充 `subagentProvider.enabled` 默认开启边界、`acpToolBridgeAllowlist` 配置说明与 `0.7.1` 版本/便携包计数），并提供生产 Web Profile 挂载指引（`notes/MOUNT-web-profile.md`）。
+
+### Fixed
+
+- **Subagent Provider 因契约包不可解析而静默跳过注册（`lib/subagent-provider.js`）**：此前用裸包名 `import('@deepseek-ai/dsh-subagent')` 加载契约 helper，插件安装在 profile 下、宿主模块不在其解析路径时抛 `ERR_MODULE_NOT_FOUND`，注册逻辑随即 `event="skipped"` 返回，导致 `subagent_antigravity` 实际从未挂载。现改为先用 `createRequire` 在宿主安装锚点（`process.resourcesPath` 的 `app.asar`/`app`/资源目录、`DSH_INSTALL_DIR`、`dirname(process.argv[1])`）上解析官方 helper，解析不到时回退插件内最小等价 helper，任何情况下都继续注册并向 `ctx.subagents` 登记 `antigravity-acp`。
+
 ## [0.7.0] - 2026-12-08
 
 ### Added

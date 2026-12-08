@@ -574,12 +574,27 @@ agy 权限批准），不能调用当前 DSH 会话注册的工具。
 所有输出只落在临时目录。`ag_steps.py`/`probe_dump.py` 是旧的桌面 SQLite 排查
 脚本，不属于 ACP 通道。
 
-## 薄 Subagent Provider（0.7.0，默认关闭）
+## 薄 Subagent Provider（0.7.1 起默认开启）
 
+- **默认注册 ≠ 自动挂载工具**：默认开启 `subagentProvider` 只会向 `ctx.subagents` 注册 `'antigravity-acp'` Provider，不等于自动向模型挂载 `subagent_antigravity` 工具；模型侧只有在 DSH profile 中显式挂载一条 `@deepseek-ai/dsh-tool-subagent` 条目（含 `maxDepth: 'provider-managed'`）后才会看到该工具；显式设置 `subagentProvider: { enabled: false }` 仍可关闭 Provider 注册。
 - **挂载方式与包根导入**：`lib/index.js` 保持必选 `inject = ['tools', 'agents', 'workingDirectory']` 不变；仅在 `subagentProvider.enabled === true` 时通过 `ctx.get('subagents')` 可选探测，并从包根 `@deepseek-ai/dsh-subagent`（严禁 `/out-of-process` 子路径）动态加载 `NO_START_CAPABILITIES`、`assertPositiveFinite`、`assertUsableCwd`、`settleRunResult`、`subprocessRunHandle`。包缺失或无 `registerProvider` 时安全跳过、不阻塞主插件。
 - **`dsh-tool-subagent` 合法挂载**：Provider 声明 `capabilities = NO_START_CAPABILITIES` 与 `inheritsParentContext = false`。最小合法挂载为 `{ provider: 'antigravity-acp', toolName: 'subagent_antigravity', maxDepth: 'provider-managed' }`；**禁止**配置 `agentOptions`（含 `{}`）、`modelSelection: true`、数字 `maxDepth`（含 `0`）或省略 `maxDepth`。
 - **配置段（`subagentProvider`）**：
-  - `enabled`（默认 `false`）、`providerName`（默认 `'antigravity-acp'`）、`model`（默认 `''`）、`effort`（默认 `''`）
+  - `enabled`（默认 `true`）、`providerName`（默认 `'antigravity-acp'`）、`model`（默认 `''`）、`effort`（默认 `''`）
   - `startTimeoutMs`（默认 `30000`）、`runTimeoutMs`（默认 `300000`）、`cancelGraceMs`（默认 `1500`）、`teardownGraceMs`（默认 `5000`）、`maxConcurrentRuns`（默认 `2`）
 - **隔离进程与审批载体**：每次 activation 独立起 `AcpClient`（优先 `ctx.subprocess.spawn`，回退 `child_process.spawn` 并过滤 `DSH_*`/凭据），`teardown` 通过 `closeAsync` 等待真实进程退出；审批通过 Bridge 内存 `externalRunCarriers` 复用 `0.6.8` 多待审队列、live 策略权威与 `permission-audit.jsonl`（附加 `runId`），不落 `state.json`、`suppressWake: true` 不双投递。
 - **启动终检与结果语义**：`model` 与 `effort` 走 `session/set_config_option` 两步设置（`effort` 基于 `model` 生效后快照）并在发 `session/prompt` 前做双项回读终检；仅取本轮 assistant 文本，非 `completed` 时提供脱敏 `diagnostic`（≤4096 UTF-8 bytes）。
+
+## `acpToolBridgeAllowlist` 白名单配置（0.7.1）
+
+- **默认等价**：未配置 `acpToolBridgeAllowlist` 时归一为 `['claim_task', 'update_task']`（与 `TOOL_BRIDGE_ALLOWLIST` 等价）；`acpToolBridge` 仍为纯布尔开关（默认 `false`），`acpPermissionPolicy` 仍默认 `'reject'`。
+- **匹配与 fail-closed**：仅默认短名 `'claim_task'` / `'update_task'` 兼容 `agent_teams_` 别名，其余条目仅执行精确全名匹配（不做隐式前缀剥离或通配）；所有条目须匹配 `^[a-zA-Z0-9_.:-]{1,128}$`，非数组或含非法项一律 fail-closed 抛错；显式配置遗漏默认基线工具时在启动日志记 `warn`。
+- **安全配置示例**：
+  ```yaml
+  acpToolBridge: true
+  acpToolBridgeAllowlist:
+    - claim_task
+    - update_task
+    - agent_teams_send_message
+  ```
+  当 `acpToolBridge: false` 时，`acpToolBridgeAllowlist` 仅做合法性校验，不会隐式开启工具桥。

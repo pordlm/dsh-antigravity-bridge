@@ -25,6 +25,7 @@ import { dirname, join, resolve } from 'node:path'
 import readline from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { apply } from '../lib/index.js'
+import { registerAgySubagentProvider } from '../lib/subagent-provider.js'
 import { Bridge, agyDataFingerprint, defaultConfig, gcAgyDataDirs, rotateLogIfNeeded } from '../lib/bridge.js'
 import { AcpClient, acpBackend, normalizeMcpServers, normalizePermissionDetail, pickModelOption, pickThoughtOption, restoreError } from '../lib/acp.js'
 
@@ -188,6 +189,24 @@ async function settle(harness, jobId, timeoutMs = 4000) {
 }
 
 async function main() {
+  {
+    const registrations = []
+    const logs = []
+    const subagents = { registerProvider: (provider) => { registrations.push(provider.name) } }
+    const dispose = await registerAgySubagentProvider({
+      ctx: { get: (name) => name === 'subagents' ? subagents : undefined, logger: { info: (line) => logs.push(line) } },
+      config: defaultConfig(),
+      importContract: async () => {
+        throw Object.assign(new Error('simulated missing DSH subagent contract'), { code: 'ERR_MODULE_NOT_FOUND' })
+      },
+    })
+    check('subagent contract unavailable still registers antigravity-acp',
+      registrations.length === 1 && registrations[0] === 'antigravity-acp' &&
+      logs.some((line) => line.includes('event="contract_fallback"')),
+      logs.join(' | '))
+    dispose()
+  }
+
   // 0. Real agy 1.5.14 advertises model / thought_level / mode categories.
   {
     const realLike = [

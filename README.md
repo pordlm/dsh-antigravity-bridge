@@ -63,7 +63,7 @@ Web 面板挂载于 DSH 侧栏，集成 CLI 状态与登录入口、模型目录
 | `pollMs` / `waitPollMs` / `autoWake` / `maxReplyChars` | `4000` / `900` / `true` / `20000` | 唤醒轮询（ms）、等待轮询（ms）、完成自动唤醒开关与回复最大字符数。 |
 | `maxAttachments` / `maxAttachmentBytes` / `maxTotalAttachmentBytes` | `10` / `10485760` / `20971520` | 附件数量上限、单文件上限（10 MiB）与总字节上限（20 MiB）。 |
 | `defaultModel` / `defaultEffort` / `modelProvider` / `model` / `models` / `efforts` | `''` / `''` / `true` / `''` / `[]` / `[]` | 任务默认模型/强度、原生 provider 开关、静态模型项与兜底强度列表。 |
-| `permissionPolicy` / `permissionTimeoutMs` / `acpToolBridge` / `acpPermissionPolicy` | `'reject'` / `120000` / `false` / `'reject'` | 任务桥权限策略与待审超时（ms，`0` 关闭）、原生工具桥与原生权限策略。 |
+| `permissionPolicy` / `permissionTimeoutMs` / `acpToolBridge` / `acpToolBridgeAllowlist` / `acpPermissionPolicy` | `'reject'` / `120000` / `false` / `['claim_task', 'update_task']` / `'reject'` | 任务桥权限策略与待审超时（ms，`0` 关闭）、原生工具桥、可配白名单（自定义项精确全名匹配）与原生权限策略。 |
 | `inlineThought` / `nativeActivityEnabled` / `thoughtSummary` / `logMaxBytes` / `logKeep` / `desktop.enabled` / `desktop.target` | `true` / `true` / `true` / `10485760` / `3` / `false` / `null` | 内联思考、侧栏活动链、思考概况、`<stateFile>.log` 轮转（10 MiB / 保留 3 份）及桌面通道开关与目标。 |
 
 | 并发隔离键 | 默认值 | 说明 |
@@ -89,13 +89,13 @@ Web 面板挂载于 DSH 侧栏，集成 CLI 状态与登录入口、模型目录
 | `mcpServers` | `[]` | 透传给 `agy` 的 stdio MCP server 列表；解析期非法报 `AGY_MCP_CONFIG_INVALID`（不回显 env 值）。 |
 | `mcpScope` | `''` | 同仓只读 MCP server 的 owner 过滤（`^[a-zA-Z0-9._-]{1,64}$`）；空则仅启用聚合工具。 |
 
-| Subagent Provider 键（0.7.0） | 默认值 | 说明 |
+| Subagent Provider 键（0.7.1 起默认开启） | 默认值 | 说明 |
 | --- | --- | --- |
-| `subagentProvider.enabled` | `false` | Opt-in 开关；启用后经 `ctx.subagents.registerProvider` 注册独立 `antigravity-acp` Provider。 |
+| `subagentProvider.enabled` | `true` | 默认开启；启用后经 `ctx.subagents.registerProvider` 注册独立 `antigravity-acp` Provider；显式 `false` 可关闭。 |
 | `subagentProvider.providerName` / `model` / `effort` | `'antigravity-acp'` / `''` / `''` | Provider 名称与可选模型/思考档位（`configOptions` 两步设置与双项回读终检）。 |
 | `subagentProvider.startTimeoutMs` / `runTimeoutMs` / `cancelGraceMs` / `teardownGraceMs` / `maxConcurrentRuns` | `30000` / `300000` / `1500` / `5000` / `2` | 启动超时、运行超时、取消宽限、退出宽限与并发独立子进程上限。 |
 
-> `dsh-tool-subagent` 合法最小挂载：`{ provider: 'antigravity-acp', toolName: 'subagent_antigravity', maxDepth: 'provider-managed' }`（禁止 `agentOptions`、`modelSelection: true`、数字 `maxDepth` 或省略 `maxDepth`）。细节见 [docs/DETAIL.md](docs/DETAIL.md)。
+> **关键边界**：默认开启 `subagentProvider` 只会向 `ctx.subagents` 注册 `'antigravity-acp'` Provider，不等于自动向模型挂载 `subagent_antigravity` 工具；模型侧只有在 DSH profile 中显式挂载一条 `@deepseek-ai/dsh-tool-subagent` 条目（`{ provider: 'antigravity-acp', toolName: 'subagent_antigravity', maxDepth: 'provider-managed' }`，禁止 `agentOptions`、`modelSelection: true`、数字 `maxDepth` 或省略 `maxDepth`）后才会看到该工具；显式设置 `subagentProvider: { enabled: false }` 仍可关闭 Provider 注册。细节见 [docs/DETAIL.md](docs/DETAIL.md)。
 
 ## 工具清单（11 个）
 
@@ -142,7 +142,7 @@ Web 面板挂载于 DSH 侧栏，集成 CLI 状态与登录入口、模型目录
 ## 边界与安全
 
 - **四条安全边界**：① 仅通过本机子进程调用官方 `agy acp` 协议接口（桌面通道仅在显式开启时经 `lib/uia-driver.ps1` 只读/受控操作已固定窗口）；② 不反代 Google 上游模型接口；③ 不调用 Antigravity 桌面应用的私有 RPC；④ 不读取、不缓存、不上传用户的登录凭据（外来机器状态按 `machine.json` 改名隔离为 `*.foreign-*`，绝不删除）。
-- **原生 provider 两个硬边界**：① 无客户端工具通道，普通会话传入的 `tools` 被丢弃并在上下文明确告知模型无可用工具；② 成员会话承重工具（`claim_task`/`update_task`/`send_message`/`create_task`/`reassign_task` 及 `agent_teams_*`/`team_task_*`）默认报 `AGY_ACP_UNSUPPORTED_TOOLS`，`acpToolBridge` 只桥接 `claim_task`/`update_task`，`acpPermissionPolicy` 默认 `'reject'`（仅 `'allow_once'` 自动批准单次权限）。
+- **原生 provider 两个硬边界**：① 无客户端工具通道，普通会话传入的 `tools` 被丢弃并在上下文明确告知模型无可用工具；② 成员会话承重工具（`claim_task`/`update_task`/`send_message`/`create_task`/`reassign_task` 及 `agent_teams_*`/`team_task_*`）默认报 `AGY_ACP_UNSUPPORTED_TOOLS`，`acpToolBridge` 默认只桥接 `claim_task`/`update_task`（可通过 `acpToolBridgeAllowlist` 配置扩展，自定义条目仅精确全名匹配），`acpPermissionPolicy` 默认 `'reject'`（仅 `'allow_once'` 自动批准单次权限）。
 - **MCP 授权边界**：配置 server = 授权其执行任意代码，只有部署者能写在 `cordis.patch.yml`，Web 面板与模型工具均不可修改。
 
 ## 错误码
@@ -161,7 +161,7 @@ Web 面板挂载于 DSH 侧栏，集成 CLI 状态与登录入口、模型目录
 
 ## 已知限制
 
-1. **工具桥覆盖范围有限**：开启 `acpToolBridge` 后只翻译 `claim_task` 与 `update_task`，其余 DSH 工具不提供给 Gemini。
+1. **工具桥覆盖范围受白名单约束**：开启 `acpToolBridge` 后默认只翻译 `claim_task` 与 `update_task`，其余 DSH 工具不提供给 Gemini；如需扩展需在 `acpToolBridgeAllowlist` 显式列出精确完整工具名（如 `['claim_task', 'update_task', 'agent_teams_send_message']`）。
 2. **思考内容仅为摘要**：`agy` 推送的思考事件只有简短摘要句子，不是完整推理过程。
 3. **桌面通道仅单轮真机验证**：多轮连续对话、权限卡、多窗口选择与模型切换尚未经过真机验证。
 4. **`ui-gate` 存在 1 条既有失败**：`scripts/ui-model-integration.test.mjs:872` 的 slot 断言存在 1 条既有失败，与插件功能无关。
@@ -199,7 +199,7 @@ node scripts/build-portable.mjs --verify-only
 
 ## 版本与 License
 
-当前版本：**`0.7.0`**。完整变更历史见 [CHANGELOG.md](CHANGELOG.md)。MIT License。
+当前版本：**`0.7.1`**。完整变更历史见 [CHANGELOG.md](CHANGELOG.md)。MIT License。
 
 Copyright (c) 2026 pordlm
 

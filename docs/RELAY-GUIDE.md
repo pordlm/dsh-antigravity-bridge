@@ -190,10 +190,10 @@ node scripts/output-check.mjs                  # 11/11 tools（84 checks）
 node scripts/wait-progress-test.mjs            # PASS
 node scripts/tool-scope-test.mjs               # PASS
 node scripts/ui-gate.mjs                       # 10 pass / 1 known
-node scripts/build-portable.mjs --verify-only  # ENTRIES=39 VERSION=0.7.0
+node scripts/build-portable.mjs --verify-only  # ENTRIES=39 VERSION=0.7.1
 ```
 
-打包：`node scripts/build-portable.mjs` → `dist/pordlm-dsh-antigravity-bridge-0.7.0.zip`（39 条目，含 LICENSE / `lib/uia-driver.ps1` / CHANGELOG）。
+打包：`node scripts/build-portable.mjs` → `dist/pordlm-dsh-antigravity-bridge-0.7.1.zip`（39 条目，含 LICENSE / `lib/uia-driver.ps1` / CHANGELOG）。
 
 ---
 
