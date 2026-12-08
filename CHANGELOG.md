@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **注册门禁读取未规范化配置，默认开启不生效（`lib/index.js`、`lib/bridge.js`）**：`apply()` 用原始 `config.subagentProvider?.enabled === true` 判定，而「缺省 true」只存在于 `resolveConfig` 的规范化结果里，导致未显式配置 `subagentProvider` 时根本不会调用 `registerAgySubagentProvider`——Provider 不注册，profile 里挂载的 `subagent_antigravity` 也就永远拿不到后端。现在注册点复用 `normalizeSubagentProviderConfig`：缺省 `enabled: true`、显式 `false` 关闭、非法配置 fail-closed（告警后跳过注册，不拖垮插件）。
 - **Subagent Provider 因契约包不可解析而静默跳过注册（`lib/subagent-provider.js`）**：此前用裸包名 `import('@deepseek-ai/dsh-subagent')` 加载契约 helper，插件安装在 profile 下、宿主模块不在其解析路径时抛 `ERR_MODULE_NOT_FOUND`，注册逻辑随即 `event="skipped"` 返回，导致 `subagent_antigravity` 实际从未挂载。现改为先用 `createRequire` 在宿主安装锚点（`process.resourcesPath` 的 `app.asar`/`app`/资源目录、`DSH_INSTALL_DIR`、`dirname(process.argv[1])`）上解析官方 helper，解析不到时回退插件内最小等价 helper，任何情况下都继续注册并向 `ctx.subagents` 登记 `antigravity-acp`。
 
 ## [0.7.0] - 2026-12-08
