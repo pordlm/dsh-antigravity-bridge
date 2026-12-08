@@ -75,6 +75,13 @@ Web 面板挂载于 DSH 侧栏，集成 CLI 状态与登录入口、模型目录
 | `agyMaxConcurrentPrompts` | `0`（不限） | 全局在途 ACP 并发上限；超出直接拒绝（`AGY_CONCURRENCY_LIMIT`），不排队。 |
 | `agyDataGcRetain` | `0`（不清理） | 保留最近 N 个带 `.bridge-agy-data.json` 标记且超 7 天未改动的受管目录。 |
 
+| 会话复用键（0.8.0） | 默认值 | 说明 |
+| --- | --- | --- |
+| `reuseSessionPerDshSession` | `true` | 按 DSH `agent.id` 持久化复用默认 AGY 会话；设为 `false` 一键回退 0.7.1 每次 `session/new` 且保留磁盘 `sessionBindings`。 |
+| `implicitResumeTimeoutMs` | `15000` | 隐式恢复专用超时（ms），支持在途 `resuming` 取消与发前 `not_sent` 解冻。 |
+| `sessionBindingWarnTurns` / `sessionBindingWarnIdleHours` | `20` / `24` | 上下文轮数与空闲小时软阈值（`0` 关闭），超限输出 `warnings` 提醒，不阻断发送。 |
+| `sessionBindingMaxEntries` / `sessionBindingTtlDays` | `500` / `30` | `sessionBindings` 惰性 LRU 上限（`10..5000`）与过期天数，受保护条目不剪枝。 |
+
 | Headless 键 | 默认值 | 说明 |
 | --- | --- | --- |
 | `headlessEnabled` | `true` | 关闭后 `antigravity_run` 直接返回 `AGY_HEADLESS_DISABLED`，不 spawn。 |
@@ -199,7 +206,7 @@ node scripts/build-portable.mjs --verify-only
 
 ## 版本与 License
 
-当前版本：**`0.7.1`**。完整变更历史见 [CHANGELOG.md](CHANGELOG.md)。MIT License。
+当前版本：**`0.8.0`**。完整变更历史见 [CHANGELOG.md](CHANGELOG.md)。MIT License。
 
 Copyright (c) 2026 pordlm
 

@@ -5,6 +5,22 @@ All notable changes to `@pordlm/dsh-antigravity-bridge` will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-08
+
+### Added
+
+- **按 DSH 会话（`agent.id`）持久化复用默认 AGY 会话（`lib/bridge.js`、`lib/index.js`、`lib/web-remote.js`、`client/panel.js`、`client/locale.js`）**：
+  - 在 `state.json`（保留 v3 envelope）新增 `sessionBindings` 映射，按可信 `String(agent.id)` 记录 `conversationId`、`boundAt`、`lastUsedAt`、`turnCount`、`establishedBy`、`cwd`、`agyDataDirFingerprint`（基于 `resolveEffectiveAgyDataDir(config)` 实际数据目录计算）。
+  - 工具 `antigravity_send` 省略 `conversation_id` 即自动续用当前对话绑定，勿复制其他或父对话的 `conversation_id`；新增 `new_session`（Web 侧栏「新开 AGY 会话」）用于显式开启新会话，且 `new_session=true` 与 `conversation_id` 互斥。
+  - **重要提示**：0.8.0 默认复用同一 `conversation_id`，查询/等待/取消请始终传 `job_id`（保留 `ambiguous_job` 安全语义）。
+  - 新增一键回滚开关 `reuseSessionPerDshSession`（默认 `true`），设为 `false` 时完整回退 0.7.1 每次 `session/new` 语义且保留磁盘已有 `sessionBindings`。
+  - 新增上下文与成本软阈值 `sessionBindingWarnTurns`（默认 `20`）与 `sessionBindingWarnIdleHours`（默认 `24`），惰性剪枝 `sessionBindingMaxEntries`（默认 `500`，范围 `10..5000`）与 `sessionBindingTtlDays`（默认 `30`），以及 `max_tokens` / 超窗脱困引导。
+  - 隐式恢复专用超时 `implicitResumeTimeoutMs`（默认 `15000ms`），支持在途 `resuming` 取消（含 Web 侧栏无 `jobId` 时按 `clientRequestId` 取消）与发前 `not_sent` 全路径解冻。
+
+### Docs
+
+- 同步更新 `package.json`、`lib/mcp-server.mjs`（`SERVER_VERSION`）、`README.md` 与 `docs/RELAY-GUIDE.md` 至 `0.8.0`。
+
 ## [0.7.1] - 2026-12-08
 
 ### Changed

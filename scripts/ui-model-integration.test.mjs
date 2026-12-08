@@ -31,7 +31,7 @@ import { runInNewContext } from 'node:vm'
 
 import { AcpStdioTransport, AgyAcpAdapter, ERROR_CODES } from '../lib/model-adapter.js'
 import { EFFORT_LOW_ID, MODEL_ID, PROVIDER_ID, listModelInfos, providerInfo } from '../lib/model-catalog.js'
-import { createPanelController } from '../client/panel.js'
+import { createPanelController, createRemoteBridge } from '../client/panel.js'
 import { Bridge, defaultConfig } from '../lib/bridge.js'
 import { AntigravityBridgeService } from '../lib/web-remote.js'
 
@@ -537,11 +537,13 @@ test('host service resolves session receipts to host paths; ACP receives exact t
         clientRequestId: 'intent-concurrent',
         message: '并发意图 A',
         transport: 'acp',
+        newSession: true,
       }),
       service.dispatch(agent, {
         clientRequestId: 'intent-concurrent',
         message: '并发意图 B',
         transport: 'acp',
+        newSession: true,
       }),
     ])
     assert.equal(concurrentA.ok, true, JSON.stringify(concurrentA))
@@ -878,4 +880,320 @@ test('client bundle registers its panel, upload-capable remote, and file uploade
   assert.equal(request.codec.jsonSchema.properties.attachments.items.type, 'string')
   assert.equal(request.codec.jsonSchema.properties.attachments.maxItems, 10)
   assert.equal(request.codec.jsonSchema.additionalProperties, false)
+})
+
+test('0.8.0 web reuse: deterministic CANCEL in-flight busy, cancel settle, reuse, M3 identity & L2 rebind', async () => {
+  const temp = mkdtempSync(path.join(tmpdir(), 'ag-ui-080-reuse-'))
+  const stateFile = path.join(temp, 'state.json')
+  const logPath = path.join(temp, 'mock-acp.log')
+  const config = defaultConfig({
+    agyExecutable: process.execPath,
+    agyArgs: [mockPath, `--state=${stateFile}`, `--log=${logPath}`, `--write-root=${temp}`],
+    cwd: temp,
+    stateFile,
+    waitPollMs: 50,
+    autoWake: false,
+  })
+  const ctx = { agents: { get: () => undefined, list: () => [] }, logger: { info: () => {}, warn: () => {} } }
+  const bridge = new Bridge(ctx, config)
+  bridge.start()
+  const service = new AntigravityBridgeService({ ctx, bridge, config })
+  const agent = { id: 'agent-080-a', session: { id: 'session-mismatch-a' } }
+  try {
+    // 1. Deterministic in-flight hold via mock-agy-acp.mjs CANCEL message
+    const busy1 = await service.dispatch(agent, {
+      clientRequestId: 'busy-1',
+      message: 'CANCEL hold-in-flight',
+      transport: 'acp',
+    })
+    assert.equal(busy1.ok, true, JSON.stringify(busy1))
+    assert.equal(busy1.status, 'accepted')
+    const conv = busy1.view.conversationId
+    assert.ok(conv)
+    assert.equal(bridge.state.locks[conv], busy1.jobId)
+    // M3: sessionBindings and owners must both use String(agent.id), never agent.session.id
+    assert.equal(bridge.state.owners[conv], 'agent-080-a')
+    assert.ok(bridge.state.sessionBindings['agent-080-a'])
+    assert.equal(bridge.state.sessionBindings['session-mismatch-a'], undefined)
+
+    // 2. Second dispatch omitting newSession while in-flight -> busy + not_sent
+    const busy2 = await service.dispatch(agent, {
+      clientRequestId: 'busy-2',
+      message: 'should reject busy',
+      transport: 'acp',
+    })
+    assert.equal(busy2.ok, false)
+    assert.equal(busy2.code, 'busy')
+    assert.equal(busy2.status, 'not_sent')
+
+    // 3. Explicit cancel + waitFor settle, then omit newSession -> reuses same conversationId
+    const cancelled = await service.cancel(agent, { jobId: busy1.jobId })
+    assert.equal(cancelled.ok, true, JSON.stringify(cancelled))
+    await bridge.waitFor(bridge.job(busy1.jobId), { timeoutMs: 5000 })
+
+    const busy3 = await service.dispatch(agent, {
+      clientRequestId: 'busy-3',
+      message: 'resume after settle',
+      transport: 'acp',
+    })
+    assert.equal(busy3.ok, true, JSON.stringify(busy3))
+    assert.equal(busy3.view.conversationId, conv)
+    assert.equal(busy3.view.sessionBinding.action, 'reused')
+    assert.equal(busy3.view.sessionBinding.turnCount, 2)
+    await bridge.waitFor(bridge.job(busy3.jobId), { timeoutMs: 5000 })
+
+    // 4. capabilities exposes reuseSessionPerDshSession and defaultSessionBinding
+    const caps = await service.capabilities(agent)
+    assert.equal(caps.ok, true)
+    assert.equal(caps.capabilities.reuseSessionPerDshSession, true)
+    assert.equal(caps.capabilities.defaultSessionBinding.conversationId, conv)
+    assert.equal(caps.capabilities.defaultSessionBinding.turnCount, 2)
+
+    // 5. Explicit newSession: true creates a new session and rebinds; then explicit conversationId triggers L2 previousConversationId
+    const fresh = await service.dispatch(agent, {
+      clientRequestId: 'fresh-1',
+      message: 'new session',
+      transport: 'acp',
+      newSession: true,
+    })
+    assert.equal(fresh.ok, true, JSON.stringify(fresh))
+    const conv2 = fresh.view.conversationId
+    assert.notEqual(conv2, conv)
+    assert.equal(fresh.view.sessionBinding.action, 'created')
+    assert.equal(fresh.view.sessionBinding.turnCount, 1)
+    await bridge.waitFor(bridge.job(fresh.jobId), { timeoutMs: 5000 })
+
+    const rebind = await service.dispatch(agent, {
+      clientRequestId: 'rebind-1',
+      message: 'explicit rebind back',
+      transport: 'acp',
+      conversationId: conv,
+    })
+    assert.equal(rebind.ok, true, JSON.stringify(rebind))
+    assert.equal(rebind.view.sessionBinding.action, 'explicit')
+    assert.equal(rebind.view.sessionBinding.previousConversationId, conv2)
+    await bridge.waitFor(bridge.job(rebind.jobId), { timeoutMs: 5000 })
+  } finally {
+    bridge.dispose()
+    await new Promise((r) => setTimeout(r, 150))
+    try { rmSync(temp, { recursive: true, force: true }) } catch {}
+  }
+})
+
+test('0.8.0 web rollback switch: reuseSessionPerDshSession=false disables binding and creates new sessions', async () => {
+  const temp = mkdtempSync(path.join(tmpdir(), 'ag-ui-080-off-'))
+  const stateFile = path.join(temp, 'state.json')
+  const logPath = path.join(temp, 'mock-acp.log')
+  const config = defaultConfig({
+    agyExecutable: process.execPath,
+    agyArgs: [mockPath, `--state=${stateFile}`, `--log=${logPath}`, `--write-root=${temp}`],
+    cwd: temp,
+    stateFile,
+    waitPollMs: 50,
+    autoWake: false,
+    reuseSessionPerDshSession: false,
+  })
+  const ctx = { agents: { get: () => undefined, list: () => [] }, logger: { info: () => {}, warn: () => {} } }
+  const bridge = new Bridge(ctx, config)
+  bridge.start()
+  const service = new AntigravityBridgeService({ ctx, bridge, config })
+  const agent = { id: 'agent-off' }
+  try {
+    const caps = await service.capabilities(agent)
+    assert.equal(caps.capabilities.reuseSessionPerDshSession, false)
+    assert.equal(caps.capabilities.defaultSessionBinding, undefined)
+
+    const d1 = await service.dispatch(agent, { clientRequestId: 'off-1', message: 'first', transport: 'acp' })
+    assert.equal(d1.ok, true)
+    assert.equal(d1.view.sessionBinding, undefined)
+    await bridge.waitFor(bridge.job(d1.jobId), { timeoutMs: 5000 })
+
+    const d2 = await service.dispatch(agent, { clientRequestId: 'off-2', message: 'second', transport: 'acp' })
+    assert.equal(d2.ok, true)
+    assert.notEqual(d2.view.conversationId, d1.view.conversationId)
+    assert.equal(d2.view.sessionBinding, undefined)
+    await bridge.waitFor(bridge.job(d2.jobId), { timeoutMs: 5000 })
+  } finally {
+    bridge.dispose()
+    await new Promise((r) => setTimeout(r, 150))
+    try { rmSync(temp, { recursive: true, force: true }) } catch {}
+  }
+})
+
+test('0.8.0 panel: not_sent unfreezes all 4 paths, protects acceptance_unknown, and cancels in-flight without jobId', async () => {
+  const calls = []
+  let nextMode = 'ok_false_busy'
+  let resolveHold = null
+  const remote = {
+    capabilities: async () => ({
+      ok: true,
+      capabilities: {
+        transports: ['acp'],
+        models: [MODEL_ID],
+        efforts: [EFFORT_LOW_ID],
+        modelEfforts: { [MODEL_ID]: [EFFORT_LOW_ID] },
+        degradedModels: [],
+        attachments: { pathRefs: true, uploadReceipt: false },
+        reuseSessionPerDshSession: true,
+      },
+    }),
+    dispatch: async (payload) => {
+      calls.push({ method: 'dispatch', payload })
+      if (nextMode === 'ok_false_busy') {
+        return { ok: false, code: 'busy', status: 'not_sent', message: 'busy' }
+      }
+      if (nextMode === 'ok_false_limit') {
+        return { ok: false, code: 'AGY_CONCURRENCY_LIMIT', status: 'not_sent', message: 'limit' }
+      }
+      if (nextMode === 'ok_true_not_sent_with_job') {
+        return {
+          ok: true,
+          jobId: 'job-notsent-1',
+          status: 'not_sent',
+          view: { jobId: 'job-notsent-1', state: 'not_sent', code: 'restore_failed', conversationId: 'c1' },
+        }
+      }
+      if (nextMode === 'reused_not_sent') {
+        return {
+          ok: true,
+          reused: true,
+          jobId: 'job-notsent-2',
+          status: 'not_sent',
+          code: 'acp_timeout',
+          view: { jobId: 'job-notsent-2', state: 'not_sent', code: 'acp_timeout', conversationId: 'c1' },
+        }
+      }
+      if (nextMode === 'acceptance_unknown') {
+        return {
+          ok: true,
+          jobId: 'job-unk-1',
+          status: 'acceptance_unknown',
+          view: { jobId: 'job-unk-1', state: 'acceptance_unknown', code: 'acceptance_unknown', conversationId: 'c1' },
+        }
+      }
+      if (nextMode === 'hold_no_jobid') {
+        return await new Promise((resolve) => {
+          resolveHold = resolve
+        })
+      }
+      return { ok: true, jobId: 'job-ok', status: 'accepted', view: { jobId: 'job-ok', state: 'accepted' } }
+    },
+    status: async ({ jobId }) => ({
+      ok: true,
+      view: { jobId, state: 'not_sent', code: 'acp_timeout' },
+    }),
+    cancel: async (req) => {
+      calls.push({ method: 'cancel', req })
+      if (resolveHold) {
+        resolveHold({ ok: false, jobId: 'job-resuming-1', status: 'not_sent', code: 'cancelled_before_prompt' })
+        resolveHold = null
+      }
+      return {
+        ok: true,
+        jobId: 'job-resuming-1',
+        state: 'not_sent',
+        cancelSent: false,
+        settled: true,
+        view: { jobId: 'job-resuming-1', state: 'not_sent', code: 'cancelled_before_prompt' },
+      }
+    },
+    permissionList: async () => ({ ok: true, pending: [], pendingCount: 0, auto: { all: false, kinds: [] } }),
+    nativeActivity: async () => ({ ok: true, events: [] }),
+  }
+  const bridge = createRemoteBridge({ antigravityBridge: remote }, 'antigravityBridge')
+  const controller = createPanelController({ bridge, sessionId: 'agent-panel-080' })
+  await controller.refreshCapabilities()
+  controller.setMessage('hello 0.8.0')
+  controller.setNewSession(true)
+
+  // Path 1a: ok: false, status: 'not_sent' (busy) -> unfreezes & preserves message + newSession
+  nextMode = 'ok_false_busy'
+  await controller.dispatch()
+  let st = controller.getState()
+  assert.equal(st.phase, 'not_sent')
+  assert.equal(st.intentId, null)
+  assert.equal(st.intentRequest, null)
+  assert.equal(st.error, 'busy')
+  assert.equal(st.message, 'hello 0.8.0')
+  assert.equal(st.newSession, true)
+
+  // Path 1b: AGY_CONCURRENCY_LIMIT
+  nextMode = 'ok_false_limit'
+  await controller.dispatch()
+  st = controller.getState()
+  assert.equal(st.phase, 'not_sent')
+  assert.equal(st.error, 'AGY_CONCURRENCY_LIMIT')
+  assert.equal(st.intentId, null)
+
+  // Path 2: ok: true, status: 'not_sent', view (with jobId)
+  nextMode = 'ok_true_not_sent_with_job'
+  await controller.dispatch()
+  st = controller.getState()
+  assert.equal(st.phase, 'not_sent')
+  assert.equal(st.intentId, null)
+  assert.equal(st.error, 'restore_failed')
+
+  // Path 3: reused: true, status: 'not_sent'
+  nextMode = 'reused_not_sent'
+  await controller.dispatch()
+  st = controller.getState()
+  assert.equal(st.phase, 'not_sent')
+  assert.equal(st.intentId, null)
+  assert.equal(st.error, 'acp_timeout')
+
+  // Path 4a: acceptance_unknown freezes intent & disables setNewSession
+  nextMode = 'acceptance_unknown'
+  await controller.dispatch()
+  st = controller.getState()
+  assert.equal(st.phase, 'acceptance_unknown')
+  const frozenIntentId = st.intentId
+  assert.ok(frozenIntentId)
+  assert.equal(controller.setNewSession(false), false)
+  assert.equal(controller.getState().intentId, frozenIntentId)
+
+  // Path 4b: explicit newIntent() unfreezes, then in-flight without jobId cancels via clientRequestId -> not_sent
+  controller.newIntent()
+  assert.equal(controller.getState().intentId, null)
+  controller.setSession('agent-panel-080-b')
+  await controller.refreshCapabilities()
+  controller.setMessage('resuming hang')
+  nextMode = 'hold_no_jobid'
+  const inflightPromise = controller.dispatch()
+  const inflightIntentId = controller.getState().intentId
+  assert.equal(controller.getState().busy, true)
+  assert.equal(controller.getState().jobId, null)
+  assert.ok(inflightIntentId)
+
+  const cancelRes = await controller.cancel()
+  assert.equal(cancelRes.ok, true)
+  assert.equal(cancelRes.phase, 'not_sent')
+  await inflightPromise
+  const cancelCall = calls.find((c) => c.method === 'cancel')
+  assert.equal(cancelCall.req.clientRequestId, inflightIntentId)
+  assert.equal(controller.getState().phase, 'not_sent')
+  assert.equal(controller.getState().intentId, null)
+
+  // F1: Same session (no setSession), Turn 1 succeeds (sets jobId='job-ok'), Turn 2 resuming hangs -> cancel sends clientRequestId, NOT 'job-ok'
+  controller.newIntent()
+  controller.setMessage('turn 1 ok')
+  nextMode = 'accepted'
+  await controller.dispatch()
+  assert.equal(controller.getState().jobId, 'job-ok')
+  controller.newIntent()
+  assert.equal(controller.getState().jobId, null)
+  controller.setMessage('turn 2 resuming hang')
+  nextMode = 'hold_no_jobid'
+  const turn2Promise = controller.dispatch()
+  const turn2IntentId = controller.getState().intentId
+  assert.equal(controller.getState().busy, true)
+  assert.equal(controller.getState().phase, 'pending')
+  assert.equal(controller.getState().jobId, null)
+  assert.ok(turn2IntentId)
+  const turn2Cancel = await controller.cancel()
+  assert.equal(turn2Cancel.ok, true)
+  assert.equal(turn2Cancel.phase, 'not_sent')
+  await turn2Promise
+  const lastCancel = calls.filter((c) => c.method === 'cancel').at(-1)
+  assert.deepEqual(lastCancel.req, { clientRequestId: turn2IntentId })
+  controller.dispose()
 })

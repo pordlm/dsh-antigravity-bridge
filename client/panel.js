@@ -190,7 +190,7 @@ export function createRemoteBridge(source, namespace = 'antigravityBridge') {
     dispatch: (payload, options) => invoke('dispatch', [payload], options),
     status: (jobId, options) => invoke('status', [{ jobId }], options),
     reply: (jobId, options) => invoke('reply', [{ jobId }], options),
-    cancel: (jobId, options) => invoke('cancel', [{ jobId }], options),
+    cancel: (arg, options) => invoke('cancel', [typeof arg === 'string' ? { jobId: arg } : arg || {}], options),
     permissionRespond: (payload, options) => invoke('permissionRespond', [payload || {}], options),
     permissionList: (payload, options) => invoke('permissionList', [payload || {}], options),
     permissionAuto: (payload, options) => invoke('permissionAuto', [payload || {}], options),
@@ -293,6 +293,8 @@ export function createPanelController(options = {}) {
     bridgeAvailable: bridge.available !== false,
     capabilities: null,
     capabilitiesError: null,
+    defaultSessionBinding: null,
+    newSession: false,
     transport: 'acp',
     model: '',
     effort: '',
@@ -478,6 +480,7 @@ export function createPanelController(options = {}) {
       const hostState = view && view.state ? view.state : 'accepted';
       const terminal = TERMINAL_PHASES.has(HOST_TO_PHASE[hostState] || 'unknown');
       const actualCancel = Boolean(view && view.stopReason === 'cancelled');
+      const notSent = hostState === 'not_sent';
       const detailPhase =
         !terminal && view && view.detail && view.detail.phase === 'permission' ? 'permission' : null;
       const phase = actualCancel
@@ -486,7 +489,8 @@ export function createPanelController(options = {}) {
       patch({
         view,
         phase,
-        error: terminal && !actualCancel && view && view.code ? view.code : null,
+        ...(notSent ? { intentId: null, intentRequest: null } : {}),
+        error: terminal && !actualCancel && view && view.code ? view.code : notSent ? 'not_sent' : null,
         notice: result && result.warning ? result.warning : null,
       });
       void fetchActivity(generation, jobId);
@@ -665,9 +669,14 @@ export function createPanelController(options = {}) {
       const transports = capabilities && Array.isArray(capabilities.transports) ? capabilities.transports : [];
       const transport = transports.includes(state.transport) ? state.transport : transports[0] || 'acp';
       const hasModels = capabilities && Array.isArray(capabilities.models) && capabilities.models.length > 0;
+      const defaultSessionBinding =
+        capabilities && capabilities.reuseSessionPerDshSession !== false && capabilities.defaultSessionBinding
+          ? capabilities.defaultSessionBinding
+          : null;
       patch({
         capabilities,
         capabilitiesError: null,
+        defaultSessionBinding,
         transport,
         bridgeAvailable: true,
         desktopPinTarget: (capabilities && capabilities.target) || null,
@@ -753,15 +762,18 @@ export function createPanelController(options = {}) {
             clientRequestId: requestId,
             message: state.message,
             transport: state.transport,
+            ...(isDesktop ? {} : { newSession: Boolean(state.newSession) }),
             model: isDesktop ? null : state.model || null,
             effort: isDesktop ? null : state.effort || null,
             pathRefs: [...state.pathRefs],
             attachments: isDesktop ? [] : state.files.map((entry) => entry.receiptId),
           });
+    const isNewIntent = !(state.intentId && state.intentRequest);
     patch({
       busy: true,
       intentId: requestId,
       intentRequest: payload,
+      ...(isNewIntent ? { jobId: null } : {}),
       error: null,
       notice: requestId === state.intentId && state.phase === 'acceptance_unknown' ? 'intent_kept' : null,
       phase: 'pending',
@@ -782,7 +794,7 @@ export function createPanelController(options = {}) {
           return { ok: false, code: 'stale_session' };
         }
         if (!result || result.ok !== true) {
-          const code = (result && result.code) || 'not_sent';
+          const code = (result && (result.code || (result.view && result.view.code))) || 'not_sent';
           const notSent = Boolean(result && result.status === 'not_sent');
           const isDesktopErr = typeof code === 'string' && code.startsWith('desktop_');
           patch({
@@ -791,6 +803,7 @@ export function createPanelController(options = {}) {
             intentId: notSent ? null : requestId,
             intentRequest: notSent ? null : payload,
             jobId: (result && result.jobId) || null,
+            ...(result && result.view ? { view: result.view } : {}),
             error: code,
             ...(isDesktopErr
               ? {
@@ -805,14 +818,24 @@ export function createPanelController(options = {}) {
           return { ok: false, code, jobId: (result && result.jobId) || null };
         }
         const phase = HOST_TO_PHASE[result.status] || 'accepted';
-        // Only an explicit new intent may change the request identity. In
-        // particular reused/accepted/acceptance_unknown must keep the same id, or
-        // a transport retry would silently become a second prompt. The uploaded
-        // receipts are still cleared once the Host accepted this dispatch; a
-        // retry for a not-sent job keeps them for the same deliberate retry.
         const keepIntent = result.status !== 'not_sent';
+        const notSent = !keepIntent;
         const nextJobId = result.jobId || null;
         const resetActivity = Boolean(nextJobId && state.activityJobId !== nextJobId);
+        const sb = !result.reused && result.view && result.view.sessionBinding ? result.view.sessionBinding : null;
+        const nextDefaultBinding = sb
+          ? {
+              agentIdHash: sb.agentIdHash,
+              conversationId: sb.conversationId,
+              turnCount: sb.turnCount,
+              lastUsedAt: sb.lastUsedAt,
+              boundAt: (state.defaultSessionBinding && state.defaultSessionBinding.boundAt) || sb.lastUsedAt,
+              ...(Array.isArray(sb.warnings) && sb.warnings.length > 0 ? { warnings: sb.warnings } : {}),
+            }
+          : state.defaultSessionBinding;
+        const notSentCode = notSent
+          ? (result.code || (result.view && result.view.code) || 'not_sent')
+          : null;
         patch({
           busy: false,
           intentId: keepIntent ? requestId : null,
@@ -820,7 +843,10 @@ export function createPanelController(options = {}) {
           jobId: nextJobId,
           phase,
           view: result.view || null,
-          files: result.status === 'not_sent' ? state.files : [],
+          defaultSessionBinding: nextDefaultBinding,
+          newSession: notSent ? state.newSession : false,
+          files: notSent ? state.files : [],
+          ...(notSentCode ? { error: notSentCode } : {}),
           ...(resetActivity
             ? {
                 activityJobId: nextJobId,
@@ -856,14 +882,25 @@ export function createPanelController(options = {}) {
   }
 
   function cancel() {
-    if (!state.jobId || !bridgeUp()) return Promise.resolve({ ok: false, code: 'no_job' });
+    const preferClientRequestId = Boolean(state.busy && state.phase === 'pending' && state.intentId);
+    const canCancelByIntent = Boolean((!state.jobId || preferClientRequestId) && state.busy && state.intentId);
+    if ((!state.jobId && !canCancelByIntent) || !bridgeUp()) return Promise.resolve({ ok: false, code: 'no_job' });
     const generation = sessionGeneration;
-    const jobId = state.jobId;
+    const jobId = preferClientRequestId ? null : state.jobId;
+    const cancelIntentId = state.intentId;
     const session = state.sessionId;
+    const stillMatches = () => {
+      if (disposed || generation !== sessionGeneration) return false;
+      if (jobId) return state.jobId === jobId;
+      return state.intentId === cancelIntentId || (state.jobId && state.jobId === cancelJobId);
+    };
+    let cancelJobId = jobId;
     return (async () => {
       try {
-        const result = await bridge.cancel(jobId, { session });
-        if (disposed || generation !== sessionGeneration || state.jobId !== jobId) {
+        const arg = preferClientRequestId || !jobId ? { clientRequestId: cancelIntentId } : jobId;
+        const result = await bridge.cancel(arg, { session });
+        if (result && result.jobId) cancelJobId = result.jobId;
+        if (!stillMatches()) {
           return { ok: false, code: 'stale_session' };
         }
         if (result && result.ok === false) {
@@ -875,17 +912,17 @@ export function createPanelController(options = {}) {
         const actualCancel = Boolean(view && view.stopReason === 'cancelled');
         if (actualCancel) {
           stopPoll({ generation, jobId });
-          patch({ view, phase: 'cancelled', notice: 'cancelled', error: null });
+          patch({ busy: false, view, phase: 'cancelled', notice: 'cancelled', error: null });
           return { ok: true, phase: 'cancelled' };
         }
         if (hostState === 'replied') {
           patch({ view, phase: 'replied', notice: 'cancel_already_replied' });
-          await fetchReply(generation, jobId);
+          await fetchReply(generation, cancelJobId);
           // The reply fetch can outlive the conversation. Re-check both the
           // generation and the job before touching the timer: a slow reply for A
           // must not stop the poll that belongs to B. The scoped stopPoll is a
           // second guard in case the timer was replaced while awaiting.
-          if (disposed || generation !== sessionGeneration || state.jobId !== jobId) {
+          if (!stillMatches()) {
             return { ok: false, code: 'stale_session' };
           }
           stopPoll({ generation, jobId });
@@ -893,10 +930,14 @@ export function createPanelController(options = {}) {
         }
         if (hostState === 'failed' || hostState === 'not_sent') {
           stopPoll({ generation, jobId });
+          const notSent = hostState === 'not_sent';
           patch({
+            busy: false,
             view,
+            ...(cancelJobId ? { jobId: cancelJobId } : {}),
+            ...(notSent ? { intentId: null, intentRequest: null } : {}),
             phase: HOST_TO_PHASE[hostState] || 'failed',
-            error: view && view.code ? view.code : 'cancel_failed',
+            error: (result && result.code) || (view && view.code) || 'cancel_failed',
           });
           return { ok: true, phase: hostState };
         }
@@ -907,7 +948,7 @@ export function createPanelController(options = {}) {
         schedulePoll();
         return { ok: true, phase: 'cancel_pending' };
       } catch (error) {
-        if (disposed || generation !== sessionGeneration || state.jobId !== jobId) {
+        if (!stillMatches()) {
           return { ok: false, code: 'stale_session' };
         }
         const code = readErrorCode(error);
@@ -941,6 +982,8 @@ export function createPanelController(options = {}) {
       effort: '',
       capabilities: null,
       capabilitiesError: null,
+      defaultSessionBinding: null,
+      newSession: false,
       bridgeAvailable: bridge.available !== false,
       jobId: null,
       view: null,
@@ -990,10 +1033,13 @@ export function createPanelController(options = {}) {
   }
 
   function newIntent() {
+    sessionGeneration += 1;
     stopNativePoll();
     patch({
       intentId: null,
       intentRequest: null,
+      jobId: null,
+      newSession: false,
       notice: 'new_intent',
       replyText: null,
       replyAvailable: false,
@@ -1006,6 +1052,12 @@ export function createPanelController(options = {}) {
       thoughts: [],
       thoughtSummaryEnabled: true,
     });
+    return true;
+  }
+
+  function setNewSession(newSession) {
+    if (state.intentId && state.intentRequest) return false;
+    patch({ newSession: Boolean(newSession) });
     return true;
   }
 
@@ -1163,6 +1215,7 @@ export function createPanelController(options = {}) {
 
   function refresh() {
     void fetchPermissionList();
+    void refreshCapabilities();
     if (!state.jobId) return Promise.resolve({ ok: false, code: 'no_job' });
     return tick();
   }
@@ -1591,6 +1644,7 @@ export function createPanelController(options = {}) {
     setSession,
     setCollapsed,
     setMessage,
+    setNewSession,
     setTransport,
     setModel,
     setEffort,
@@ -2432,6 +2486,49 @@ export function createPanelComponent({ React, translate = createTranslator(), br
         }),
       ),
       h('div', { className: 'antigravity-bridge__row' }, transportField, modelField, effortField),
+      !isDesktop && capabilities && capabilities.reuseSessionPerDshSession !== false
+        ? h(
+            'div',
+            { className: 'antigravity-bridge__binding', 'data-binding-region': '' },
+            h(
+              'span',
+              { className: 'antigravity-bridge__binding-summary' },
+              state.defaultSessionBinding
+                ? `${t('binding.label')}: ${String(state.defaultSessionBinding.conversationId || '').slice(0, 12)} · ${t('binding.turns', { count: state.defaultSessionBinding.turnCount })}`
+                : `${t('binding.label')}: ${t('binding.none')}`,
+            ),
+            h(
+              'label',
+              { className: 'antigravity-bridge__new-session' },
+              h('input', {
+                type: 'checkbox',
+                checked: Boolean(state.newSession),
+                disabled: state.busy || Boolean(state.intentId && state.intentRequest),
+                onChange: (event) => controller.setNewSession(event.target.checked),
+              }),
+              ' ',
+              t('binding.newSession'),
+            ),
+            state.intentId && state.intentRequest
+              ? h('p', { className: 'antigravity-bridge__hint' }, t('binding.frozenHint'))
+              : null,
+            state.defaultSessionBinding && Array.isArray(state.defaultSessionBinding.warnings) && state.defaultSessionBinding.warnings.length > 0
+              ? h(
+                  'p',
+                  { className: 'antigravity-bridge__hint', 'data-binding-warnings': state.defaultSessionBinding.warnings.join(',') },
+                  state.defaultSessionBinding.warnings
+                    .map((w) =>
+                      w === 'high_turn_count'
+                        ? t('binding.warnTurns', { count: state.defaultSessionBinding.turnCount })
+                        : w === 'stale_idle_session'
+                          ? t('binding.warnIdle')
+                          : w,
+                    )
+                    .join(' · '),
+                )
+              : null,
+          )
+        : null,
       modelStatusRow,
       desktopStatusRow,
       attachmentField,
@@ -2463,7 +2560,7 @@ export function createPanelComponent({ React, translate = createTranslator(), br
           'button',
           {
             type: 'button',
-            disabled: !state.jobId || state.phase === 'cancelled' || state.phase === 'replied',
+            disabled: (!state.jobId && !(state.busy && state.intentId)) || state.phase === 'cancelled' || state.phase === 'replied',
             onClick: () => void controller.cancel(),
           },
           t('actions.cancel'),
@@ -2541,7 +2638,19 @@ export function createPanelComponent({ React, translate = createTranslator(), br
           )
         : null,
       state.notice ? h('p', { className: 'antigravity-bridge__notice', role: 'status' }, state.notice) : null,
-      state.error ? h('p', { className: 'antigravity-bridge__error', role: 'alert', 'data-error-code': state.error }, t('error.label')) : null,
+      state.error
+        ? h(
+            'p',
+            { className: 'antigravity-bridge__error', role: 'alert', 'data-error-code': state.error },
+            t(
+              state.error === 'busy'
+                ? 'error.busy'
+                : state.error === 'AGY_CONCURRENCY_LIMIT'
+                  ? 'error.AGY_CONCURRENCY_LIMIT'
+                  : 'error.label',
+            ),
+          )
+        : null,
     );
 
     return h('section', { className: 'antigravity-bridge', 'aria-label': t('title'), 'data-phase': state.phase }, styleTag, header, body);

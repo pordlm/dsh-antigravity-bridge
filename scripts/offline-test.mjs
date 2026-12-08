@@ -26,7 +26,15 @@ import readline from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { apply } from '../lib/index.js'
 import { registerAgySubagentProvider } from '../lib/subagent-provider.js'
-import { Bridge, agyDataFingerprint, defaultConfig, gcAgyDataDirs, rotateLogIfNeeded } from '../lib/bridge.js'
+import {
+  Bridge,
+  agyDataDirFingerprint,
+  agyDataFingerprint,
+  defaultConfig,
+  gcAgyDataDirs,
+  resolveEffectiveAgyDataDir,
+  rotateLogIfNeeded,
+} from '../lib/bridge.js'
 import { AcpClient, acpBackend, normalizeMcpServers, normalizePermissionDetail, pickModelOption, pickThoughtOption, restoreError } from '../lib/acp.js'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -4080,6 +4088,723 @@ async function runMcpCases() {
       rmSync(mcpTemp, { recursive: true, force: true })
       delete process.env.DSH_AGY_BRIDGE_HOST_DIR
     }
+  }
+
+  // 0.8.0: Per-DSH-session ACP reuse, rollback switch, governance, pruning & cancel chain
+  await run080OfflineTests()
+}
+
+async function run080OfflineTests() {
+  const baseTemp = mkdtempSync(join(tmpdir(), 'ag-080-'))
+  try {
+    // 1. Config defaults & fail-closed bounds
+    const defCfg = defaultConfig({ cwd: baseTemp })
+    check('0.8.0 reuseSessionPerDshSession defaults to true', defCfg.reuseSessionPerDshSession === true)
+    check('0.8.0 sessionBindingWarnTurns defaults to 20', defCfg.sessionBindingWarnTurns === 20)
+    check('0.8.0 sessionBindingWarnIdleHours defaults to 24', defCfg.sessionBindingWarnIdleHours === 24)
+    check('0.8.0 sessionBindingMaxEntries defaults to 500', defCfg.sessionBindingMaxEntries === 500)
+    check('0.8.0 sessionBindingTtlDays defaults to 30', defCfg.sessionBindingTtlDays === 30)
+    check('0.8.0 implicitResumeTimeoutMs defaults to 15000', defCfg.implicitResumeTimeoutMs === 15000)
+
+    for (const [label, badInput] of [
+      ['non-boolean reuseSessionPerDshSession', { reuseSessionPerDshSession: 'false' }],
+      ['sessionBindingMaxEntries < 10 (3)', { sessionBindingMaxEntries: 3 }],
+      ['sessionBindingMaxEntries = 0', { sessionBindingMaxEntries: 0 }],
+      ['sessionBindingTtlDays = 0', { sessionBindingTtlDays: 0 }],
+      ['implicitResumeTimeoutMs < 2000', { implicitResumeTimeoutMs: 500 }],
+      ['sessionBindingWarnTurns < 0', { sessionBindingWarnTurns: -1 }],
+      ['sessionBindingWarnIdleHours < 0', { sessionBindingWarnIdleHours: -1 }],
+    ]) {
+      let threw = false
+      try {
+        defaultConfig({ cwd: baseTemp, ...badInput })
+      } catch {
+        threw = true
+      }
+      check(`0.8.0 config fail-closed: ${label}`, threw)
+    }
+
+    // 2. resolveEffectiveAgyDataDir / fingerprint stability (cwd vs workspaceRoot)
+    const cwdA = join(baseTemp, 'cwd-a')
+    const cwdB = join(baseTemp, 'cwd-b')
+    mkdirSync(cwdA, { recursive: true })
+    mkdirSync(cwdB, { recursive: true })
+    const cfgRelA = defaultConfig({ cwd: cwdA, agyArgs: ['acp', '--gemini-dir', './rel-gemini'] })
+    const cfgRelB = defaultConfig({ cwd: cwdB, agyArgs: ['acp', '--gemini-dir=./rel-gemini'] })
+    check(
+      '0.8.0 resolveEffectiveAgyDataDir resolves relative --gemini-dir against config.cwd',
+      resolveEffectiveAgyDataDir(cfgRelA) !== resolveEffectiveAgyDataDir(cfgRelB) &&
+        resolveEffectiveAgyDataDir(cfgRelA).includes('cwd-a'),
+      resolveEffectiveAgyDataDir(cfgRelA),
+    )
+    const cfgInherit = defaultConfig({ cwd: cwdA })
+    check(
+      '0.8.0 agyDataDirFingerprint returns 64-hex sha256 for inherit',
+      /^[0-9a-f]{64}$/.test(agyDataDirFingerprint(cfgInherit)),
+    )
+
+    // 3. Old v3 without sessionBindings loads silently (no session_binding_invalid); bad table/entry warns
+    const v3StateFile = join(baseTemp, 'v3-compat.json')
+    writeFileSync(
+      v3StateFile,
+      JSON.stringify({ version: 3, jobs: {}, owners: {}, locks: {}, workspaces: {}, legacy: {} }),
+      'utf8',
+    )
+    const warnLogs = []
+    const compatLogger = { info: () => {}, warn: (m) => warnLogs.push(String(m)) }
+    const compatBridge = new Bridge({ logger: compatLogger }, defaultConfig({ cwd: baseTemp, stateFile: v3StateFile }), compatLogger)
+    check(
+      '0.8.0 old v3 without sessionBindings initializes {} without session_binding_invalid',
+      Object.keys(compatBridge.state.sessionBindings).length === 0 &&
+        !warnLogs.some((m) => m.includes('session_binding_invalid')),
+    )
+    compatBridge.dispose()
+
+    writeFileSync(
+      v3StateFile,
+      JSON.stringify({
+        version: 3,
+        jobs: {},
+        owners: {},
+        locks: {},
+        workspaces: {},
+        sessionBindings: {
+          badEntry: { conversationId: 'c1' },
+          goodEntry: {
+            conversationId: 'c2',
+            boundAt: '2026-01-01T00:00:00.000Z',
+            establishedBy: 'new',
+            cwd: cwdA,
+            agyDataDirFingerprint: 'abc',
+          },
+        },
+      }),
+      'utf8',
+    )
+    warnLogs.length = 0
+    const badEntryBridge = new Bridge({ logger: compatLogger }, defaultConfig({ cwd: baseTemp, stateFile: v3StateFile }), compatLogger)
+    check(
+      '0.8.0 malformed sessionBindings entry skipped with session_binding_invalid & good entry kept',
+      badEntryBridge.state.sessionBindings.badEntry === undefined &&
+        badEntryBridge.state.sessionBindings.goodEntry?.turnCount === 1 &&
+        badEntryBridge.state.sessionBindings.goodEntry?.lastUsedAt === '2026-01-01T00:00:00.000Z' &&
+        warnLogs.some((m) => m.includes('session_binding_invalid')),
+    )
+    badEntryBridge.dispose()
+
+    // 4. Same stateFile true -> false -> true preserves sessionBindings & tool reuse/warnings/new_session
+    const toggleDir = join(baseTemp, 'toggle')
+    mkdirSync(toggleDir, { recursive: true })
+    const toggleState = join(toggleDir, 'state.json')
+    const mockToggleState = join(toggleDir, 'mock-state.json')
+    const makeToolsHost = (extraCfg = {}) => {
+      const tools = new Map()
+      const handlers = new Map()
+      const cleanups = []
+      const ctx = {
+        logger: { info: () => {}, warn: () => {} },
+        effect: (fn) => {
+          const stop = fn()
+          if (typeof stop === 'function') cleanups.push(stop)
+        },
+        on: (ev, fn) => {
+          handlers.set(ev, fn)
+          return () => handlers.delete(ev)
+        },
+        tools: { register: (t) => { tools.set(t.name, t); return () => tools.delete(t.name) } },
+        agents: { get: () => undefined, list: () => [] },
+        workspace: { root: toggleDir },
+      }
+      apply(ctx, {
+        agyExecutable: process.execPath,
+        agyArgs: [mockPath, `--state=${mockToggleState}`, `--write-root=${toggleDir}`],
+        cwd: toggleDir,
+        stateFile: toggleState,
+        waitPollMs: 50,
+        autoWake: false,
+        sessionBindingWarnTurns: 2,
+        sessionBindingWarnIdleHours: 1,
+        ...extraCfg,
+      })
+      return {
+        tools,
+        handlers,
+        dispose: () => {
+          for (const stop of cleanups) {
+            try { stop() } catch {}
+          }
+        },
+      }
+    }
+
+    const h1 = makeToolsHost()
+    const sendTool1 = h1.tools.get('antigravity_send')
+    const execA = { agent: { id: 'agent-toggle', workspaceRoot: toggleDir } }
+    const r1 = await sendTool1.execute({ message: 'turn 1', wait: true }, execA)
+    check('0.8.0 tool turn 1 created binding', r1.sessionBinding?.action === 'created' && r1.sessionBinding?.turnCount === 1)
+    const conv1 = r1.conversationId
+
+    // agent/disposed must NOT delete sessionBindings
+    h1.handlers.get('agent/disposed')?.({ agent: { id: 'agent-toggle' } })
+    const diskAfterDispose = JSON.parse(readFileSync(toggleState, 'utf8'))
+    check('0.8.0 agent/disposed preserves sessionBindings', Boolean(diskAfterDispose.sessionBindings?.['agent-toggle']))
+
+    const r2 = await sendTool1.execute({ message: 'turn 2', wait: true }, execA)
+    check(
+      '0.8.0 tool turn 2 reused & high_turn_count warning',
+      r2.conversationId === conv1 &&
+        r2.sessionBinding?.action === 'reused' &&
+        r2.sessionBinding?.turnCount === 2 &&
+        r2.sessionBinding?.warnings?.includes('high_turn_count'),
+    )
+    h1.dispose()
+
+    // Backdate lastUsedAt on disk to test stale_idle_session computed from previousLastUsedAt
+    const diskState = JSON.parse(readFileSync(toggleState, 'utf8'))
+    diskState.sessionBindings['agent-toggle'].lastUsedAt = new Date(Date.now() - 3 * 3600000).toISOString()
+    writeFileSync(toggleState, JSON.stringify(diskState, null, 2), 'utf8')
+    const h1b = makeToolsHost()
+    const r3 = await h1b.tools.get('antigravity_send').execute({ message: 'turn 3', wait: true }, execA)
+    check(
+      '0.8.0 tool turn 3 reports stale_idle_session from pre-commit lastUsedAt',
+      r3.sessionBinding?.turnCount === 3 && r3.sessionBinding?.warnings?.includes('stale_idle_session'),
+    )
+    h1b.dispose()
+
+    // Switch to reuseSessionPerDshSession: false on same stateFile
+    const h2 = makeToolsHost({ reuseSessionPerDshSession: false })
+    const sendTool2 = h2.tools.get('antigravity_send')
+    const rOff1 = await sendTool2.execute({ message: 'off 1', wait: true }, execA)
+    const rOff2 = await sendTool2.execute({ message: 'off 2', wait: true }, execA)
+    check(
+      '0.8.0 reuseSessionPerDshSession=false creates distinct sessions & omits sessionBinding',
+      rOff1.conversationId !== conv1 && rOff2.conversationId !== rOff1.conversationId && !rOff1.sessionBinding,
+    )
+    let mutexOffThrew = false
+    try {
+      await sendTool2.execute({ message: 'mutex', new_session: true, conversation_id: conv1 }, execA)
+    } catch (e) {
+      mutexOffThrew = e?.code === 'invalid_request'
+    }
+    check('0.8.0 new_session + conversation_id rejected even when switch is false', mutexOffThrew)
+    h2.dispose()
+
+    // Switch back to reuseSessionPerDshSession: true on same stateFile -> original binding restored!
+    const h3 = makeToolsHost({ reuseSessionPerDshSession: true })
+    const sendTool3 = h3.tools.get('antigravity_send')
+    const rBack = await sendTool3.execute({ message: 'back to true', wait: true }, execA)
+    check(
+      '0.8.0 true -> false -> true preserves disk sessionBindings and resumes conv1',
+      rBack.conversationId === conv1 && rBack.sessionBinding?.action === 'reused' && rBack.sessionBinding?.turnCount === 4,
+    )
+    h3.dispose()
+
+    // 5. M1/R2-B1: attachNewConversationWithChecks on writable disk returns busy, zero prompt, no conversationId leak
+    const m1Dir = join(baseTemp, 'm1-busy')
+    mkdirSync(m1Dir, { recursive: true })
+    const m1State = join(m1Dir, 'state.json')
+    let m1Prompts = 0
+    const m1Bridge = new Bridge(
+      { logger: { info: () => {}, warn: () => {} } },
+      defaultConfig({
+        cwd: m1Dir,
+        stateFile: m1State,
+        backend: {
+          kind: 'acp',
+          ready: async () => ({ promptCapabilities: {} }),
+          capabilities: () => ({ promptCapabilities: {} }),
+          createSession: async () => ({ sessionId: 'dup-sid-1', configOptions: [] }),
+          resumeSession: async () => ({ sessionId: 'dup-sid-1', configOptions: [] }),
+          setConfigOption: async () => [],
+          promptSession: async () => { m1Prompts += 1; return { stopReason: 'end_turn', text: 'ok' } },
+          cancelSession: async () => {},
+          close: () => {},
+        },
+      }),
+    )
+    const firstActive = m1Bridge.beginSend({ agentId: 'owner-1', conversationId: 'dup-sid-1', message: 'active', workspaceRoot: m1Dir }).job
+    firstActive.status = 'accepted'
+    firstActive.phase = 'prompting'
+    m1Bridge.save()
+    const secondCollide = m1Bridge.beginSend({ agentId: 'owner-1', message: 'collide', workspaceRoot: m1Dir }).job
+    await m1Bridge.dispatch(secondCollide, { message: 'collide', requested: {}, cwd: m1Dir })
+    check(
+      '0.8.0 M1 writable-disk same-owner create collision returns busy, keeps conversationId empty & zero prompt',
+      secondCollide.status === 'not_sent' &&
+        secondCollide.code === 'busy' &&
+        secondCollide.conversationId === '' &&
+        m1Bridge.state.locks['dup-sid-1'] === firstActive.jobId &&
+        m1Prompts === 0,
+    )
+    m1Bridge.dispose()
+
+    // 6. R2-M2 foreign owner stale binding does not leak foreign jobId & acceptance_unknown busy message has recovery hints
+    const m2Dir = join(baseTemp, 'm2-owner')
+    mkdirSync(m2Dir, { recursive: true })
+    const m2Bridge = new Bridge(
+      { logger: { info: () => {}, warn: () => {} } },
+      defaultConfig({
+        cwd: m2Dir,
+        stateFile: join(m2Dir, 'state.json'),
+        backend: {
+          kind: 'acp',
+          ready: async () => ({ promptCapabilities: {} }),
+          capabilities: () => ({ promptCapabilities: {} }),
+          createSession: async () => ({ sessionId: 'fresh-sid', configOptions: [] }),
+          resumeSession: async () => ({ sessionId: 'fresh-sid', configOptions: [] }),
+          setConfigOption: async () => [],
+          promptSession: async () => ({ stopReason: 'end_turn', text: 'ok' }),
+          cancelSession: async () => {},
+          close: () => {},
+        },
+      }),
+    )
+    m2Bridge.state.owners['foreign-conv'] = 'other-owner'
+    m2Bridge.state.locks['foreign-conv'] = 'secret-foreign-job-999'
+    m2Bridge.state.jobs['secret-foreign-job-999'] = { jobId: 'secret-foreign-job-999', ownerAgentId: 'other-owner', status: 'accepted' }
+    m2Bridge.state.sessionBindings['my-agent'] = {
+      conversationId: 'foreign-conv',
+      boundAt: '2026-01-01T00:00:00.000Z',
+      lastUsedAt: '2026-01-01T00:00:00.000Z',
+      turnCount: 1,
+      establishedBy: 'new',
+      cwd: m2Dir,
+      agyDataDirFingerprint: agyDataDirFingerprint(m2Bridge.config),
+    }
+    const txForeign = await m2Bridge.sendWithSessionBinding(
+      { agentId: 'my-agent', message: 'hi', workspaceRoot: m2Dir },
+      async (j) => m2Bridge.dispatch(j, { message: 'hi', requested: {}, cwd: m2Dir }),
+    )
+    check(
+      '0.8.0 R2-M2 foreign owner stale binding resets with binding_owner_invalid without exposing foreign lock',
+      (txForeign.status === 'accepted' || txForeign.status === 'replied') &&
+        txForeign.sessionBinding?.action === 'reset' &&
+        txForeign.sessionBinding?.resetReason === 'binding_owner_invalid',
+    )
+    // acceptance_unknown busy message check
+    const unkJob = m2Bridge.beginSend({ agentId: 'unk-agent', conversationId: 'unk-conv', message: 'u', workspaceRoot: m2Dir }).job
+    unkJob.status = 'acceptance_unknown'
+    m2Bridge.state.sessionBindings['unk-agent'] = {
+      conversationId: 'unk-conv',
+      boundAt: '2026-01-01T00:00:00.000Z',
+      lastUsedAt: '2026-01-01T00:00:00.000Z',
+      turnCount: 1,
+      establishedBy: 'new',
+      cwd: m2Dir,
+      agyDataDirFingerprint: agyDataDirFingerprint(m2Bridge.config),
+    }
+    const txUnk = await m2Bridge.sendWithSessionBinding(
+      { agentId: 'unk-agent', message: 'retry', workspaceRoot: m2Dir },
+      async () => {},
+    )
+    check(
+      '0.8.0 acceptance_unknown busy message includes jobId and recovery hints',
+      txUnk.error?.code === 'busy' &&
+        txUnk.error.message.includes(unkJob.jobId) &&
+        txUnk.error.message.includes('antigravity_cancel') &&
+        txUnk.error.message.includes('new_session: true'),
+    )
+    m2Bridge.dispose()
+
+    // 7. H2 max_tokens & context overflow error preserve status + reuseSessionPerDshSession=false gate
+    const h2Bridge = new Bridge({ logger: { info: () => {}, warn: () => {} } }, defaultConfig({ cwd: m2Dir, stateFile: join(m2Dir, 'h2.json') }))
+    const jMax = h2Bridge.beginSend({ agentId: 'a1', conversationId: 'c1', message: 'm', workspaceRoot: m2Dir }).job
+    h2Bridge.completeJob(jMax, { stopReason: 'max_tokens', text: 'partial' })
+    check(
+      '0.8.0 max_tokens preserves failed/truncated & appends new_session guidance',
+      jMax.status === 'failed' && jMax.code === 'truncated' && jMax.message.includes('new_session: true') && jMax.message.includes('新开 AGY 会话'),
+    )
+    const jAfter = h2Bridge.beginSend({ agentId: 'a1', conversationId: 'c2', message: 'm2', workspaceRoot: m2Dir }).job
+    h2Bridge.failJob(jAfter, Object.assign(new Error('maximum context length exceeded'), { phase: 'after_write' }))
+    check(
+      '0.8.0 after_write context overflow preserves acceptance_unknown status',
+      jAfter.status === 'acceptance_unknown' && jAfter.message.includes('new_session: true'),
+    )
+    h2Bridge.dispose()
+
+    const h2OffBridge = new Bridge(
+      { logger: { info: () => {}, warn: () => {} } },
+      defaultConfig({ cwd: m2Dir, stateFile: join(m2Dir, 'h2-off.json'), reuseSessionPerDshSession: false }),
+    )
+    const jOffMax = h2OffBridge.beginSend({ agentId: 'a1', conversationId: 'c1', message: 'm', workspaceRoot: m2Dir }).job
+    h2OffBridge.completeJob(jOffMax, { stopReason: 'max_tokens', text: 'partial' })
+    check(
+      '0.8.0 reuseSessionPerDshSession=false omits hidden sidebar new-session text on max_tokens',
+      !jOffMax.message.includes('新开 AGY 会话'),
+    )
+    h2OffBridge.dispose()
+
+    // 8. H3/R2-H3 LRU pruning at min legal sessionBindingMaxEntries=10 (11th evicts oldest), protected skipped, rollback on save failure
+    const h3Dir = join(baseTemp, 'h3-prune')
+    mkdirSync(h3Dir, { recursive: true })
+    const h3Logs = []
+    const h3Bridge = new Bridge(
+      { logger: { info: (m) => h3Logs.push(String(m)), warn: () => {} } },
+      defaultConfig({ cwd: h3Dir, stateFile: join(h3Dir, 'state.json'), sessionBindingMaxEntries: 10 }),
+    )
+    for (let i = 1; i <= 10; i += 1) {
+      const aid = `prune-agent-${i}`
+      h3Bridge.state.sessionBindings[aid] = {
+        conversationId: `conv-${i}`,
+        boundAt: new Date(1000 + i * 1000).toISOString(),
+        lastUsedAt: new Date(1000 + i * 1000).toISOString(),
+        turnCount: 1,
+        establishedBy: 'new',
+        cwd: h3Dir,
+        agyDataDirFingerprint: 'fp',
+      }
+      h3Bridge.state.owners[`conv-${i}`] = aid
+    }
+    // Protect oldest (#1) via an acceptance_unknown job; #2 should be evicted when #11 is added
+    h3Bridge.state.jobs['j-prot-1'] = { jobId: 'j-prot-1', ownerAgentId: 'prune-agent-1', status: 'acceptance_unknown' }
+    h3Bridge.state.sessionBindings['prune-agent-11'] = {
+      conversationId: 'conv-11',
+      boundAt: new Date(20000).toISOString(),
+      lastUsedAt: new Date(20000).toISOString(),
+      turnCount: 1,
+      establishedBy: 'new',
+      cwd: h3Dir,
+      agyDataDirFingerprint: 'fp',
+    }
+    const pruneRes = h3Bridge.pruneSessionBindings(30000, 'prune-agent-11')
+    check(
+      '0.8.0 H3 LRU evicts oldest unprotected (#2), protects acceptance_unknown (#1) & keeps owners intact',
+      pruneRes.prunedCount === 1 &&
+        Boolean(h3Bridge.state.sessionBindings['prune-agent-1']) &&
+        !h3Bridge.state.sessionBindings['prune-agent-2'] &&
+        h3Bridge.state.owners['conv-2'] === 'prune-agent-2',
+    )
+    h3Bridge.dispose()
+
+    // 9. H4/R2-H4: Real acpBackend + AcpClient + mock child hanging session/resume & -32601 hanging session/load cancel & timeout
+    const h4Dir = join(baseTemp, 'h4-acp')
+    mkdirSync(h4Dir, { recursive: true })
+    const hangScript = join(h4Dir, 'hang-acp.mjs')
+    writeFileSync(
+      hangScript,
+      `import readline from 'node:readline'
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+const mode = process.argv[2] || 'hang_resume'
+for await (const line of rl) {
+  if (!line.trim()) continue
+  const msg = JSON.parse(line)
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0', id: msg.id,
+      result: { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } }
+    }) + '\\n')
+  } else if (msg.method === 'session/new') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'h4-new-1', configOptions: [] } }) + '\\n')
+  } else if (msg.method === 'session/resume') {
+    if (mode === 'hang_load') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } }) + '\\n')
+    }
+    // hang_resume: intentionally never reply
+  } else if (msg.method === 'session/load') {
+    // hang_load: intentionally never reply
+  }
+}
+`,
+      'utf8',
+    )
+    const h4Bridge = new Bridge(
+      { logger: { info: () => {}, warn: () => {} } },
+      defaultConfig({
+        agyExecutable: process.execPath,
+        agyArgs: [hangScript, 'hang_resume'],
+        cwd: h4Dir,
+        stateFile: join(h4Dir, 'state-resume.json'),
+      }),
+    )
+    h4Bridge.state.owners['hang-sid'] = 'h4-agent'
+    h4Bridge.state.workspaces['hang-sid'] = h4Dir
+    h4Bridge.state.sessionBindings['h4-agent'] = {
+      conversationId: 'hang-sid',
+      boundAt: '2026-01-01T00:00:00.000Z',
+      lastUsedAt: '2026-01-01T00:00:00.000Z',
+      turnCount: 1,
+      establishedBy: 'new',
+      cwd: h4Dir,
+      agyDataDirFingerprint: agyDataDirFingerprint(h4Bridge.config),
+    }
+    let h4Job = null
+    const pResumeHang = h4Bridge.sendWithSessionBinding(
+      {
+        agentId: 'h4-agent',
+        message: 'hang resume',
+        workspaceRoot: h4Dir,
+        onJobCreated: (j) => { h4Job = j },
+      },
+      async (j) => h4Bridge.dispatch(j, { message: 'hang resume', requested: {}, cwd: h4Dir }),
+    )
+    // Wait briefly for job.phase === 'resuming' & controller registered
+    for (let i = 0; i < 40 && (!h4Job || !h4Bridge.resumingControllers.has(h4Job.jobId)); i += 1) {
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    const cancelResumeRes = await h4Bridge.cancelJob(h4Job)
+    await pResumeHang
+    check(
+      '0.8.0 H4 real acpBackend hanging session/resume cancelled cleanly with not_sent/cancelled_before_prompt',
+      cancelResumeRes.settled === true &&
+        h4Job.status === 'not_sent' &&
+        h4Job.code === 'cancelled_before_prompt' &&
+        !h4Bridge.agentBindingReservations.has('h4-agent') &&
+        !h4Bridge.state.locks['hang-sid'],
+    )
+    h4Bridge.dispose()
+    check(
+      '0.8.0 H4 dispose() clears resumingControllers and agentBindingReservations',
+      h4Bridge.resumingControllers.size === 0 && h4Bridge.agentBindingReservations.size === 0,
+    )
+
+    // Real acpBackend -32601 fallback hanging session/load timeout -> acp_timeout (NOT restore_failed!)
+    const h4LoadClient = new AcpClient(
+      defaultConfig({
+        agyExecutable: process.execPath,
+        agyArgs: [hangScript, 'hang_load'],
+        cwd: h4Dir,
+      }),
+      { info: () => {}, warn: () => {} },
+    )
+    let loadErr = null
+    try {
+      await h4LoadClient.resumeSession({ sessionId: 'hang-load-sid', cwd: h4Dir, timeoutMs: 200, loadTimeoutMs: 120 })
+    } catch (e) {
+      loadErr = e
+    }
+    h4LoadClient.close()
+    check(
+      '0.8.0 H4 AcpClient -32601 fallback hanging session/load preserves acp_timeout (not swallowed into restore_failed)',
+      loadErr?.code === 'acp_timeout',
+      loadErr?.code,
+    )
+
+    // F2a: isAutoResetEligibleRestoreError default-false whitelist (rejects Chinese restore_failed & acp_closed)
+    const f2Bridge = new Bridge(
+      { agents: { get: () => undefined, list: () => [] }, logger: { info: () => {}, warn: () => {} } },
+      defaultConfig({ agyExecutable: process.execPath, cwd: baseTemp, stateFile: join(baseTemp, 'f2-state.json') }),
+    )
+    check(
+      '0.8.0 F2 Chinese restore_failed is NOT eligible for auto-reset',
+      f2Bridge.isAutoResetEligibleRestoreError({ code: 'restore_failed', message: '认证失败，请重新登录' }) === false &&
+        f2Bridge.isAutoResetEligibleRestoreError({ code: 'acp_closed', message: 'stream closed' }) === false &&
+        f2Bridge.isAutoResetEligibleRestoreError({ code: 'unknown_session', message: 'not found' }) === true,
+    )
+    f2Bridge.dispose()
+
+    // F2b: AcpClient session/load transport disconnect rethrows acp_closed (not restore_failed)
+    const closeLoadScript = join(baseTemp, 'close-load-acp.mjs')
+    writeFileSync(
+      closeLoadScript,
+      `
+import readline from 'node:readline'
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n')
+for await (const line of rl) {
+  if (!line.trim()) continue
+  const msg = JSON.parse(line)
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods: [] } })
+  } else if (msg.method === 'session/load') {
+    process.exit(1)
+  }
+}
+`,
+      'utf8',
+    )
+    const f2LoadClient = new AcpClient(
+      defaultConfig({ agyExecutable: process.execPath, agyArgs: [closeLoadScript], cwd: baseTemp }),
+      { info: () => {}, warn: () => {} },
+    )
+    let f2LoadErr = null
+    try {
+      await f2LoadClient.resumeSession({ sessionId: 'close-load-sid', cwd: baseTemp, timeoutMs: 200, loadTimeoutMs: 500 })
+    } catch (e) {
+      f2LoadErr = e
+    }
+    f2LoadClient.close()
+    check(
+      '0.8.0 F2 session/load transport disconnect rethrows acp_exited/acp_closed (not restore_failed)',
+      f2LoadErr?.code === 'acp_exited' || f2LoadErr?.code === 'acp_closed',
+      f2LoadErr?.code,
+    )
+
+    // F3 & F4: capabilities owner/fingerprint validation & cancel message passthrough
+    const { AntigravityBridgeService } = await import('../lib/web-remote.js')
+    const { canonicalWorkspace } = await import('../lib/workspace.js')
+    const f3Dir = join(baseTemp, 'f3')
+    mkdirSync(f3Dir, { recursive: true })
+    const f3StateFile = join(f3Dir, 'state.json')
+    const f3Config = defaultConfig({ agyExecutable: process.execPath, cwd: f3Dir, stateFile: f3StateFile })
+    const f3Bridge = new Bridge(
+      { agents: { get: () => undefined, list: () => [] }, logger: { info: () => {}, warn: () => {} } },
+      f3Config,
+    )
+    const f3Agent = { id: 'f3-agent', workspace: f3Dir }
+    f3Bridge.state.owners['conv-f3'] = 'other-agent'
+    f3Bridge.state.workspaces['conv-f3'] = canonicalWorkspace(f3Dir)
+    f3Bridge.state.sessionBindings['f3-agent'] = {
+      conversationId: 'conv-f3',
+      boundAt: new Date().toISOString(),
+      lastUsedAt: new Date().toISOString(),
+      turnCount: 1,
+      establishedBy: 'new',
+      cwd: canonicalWorkspace(f3Dir),
+      agyDataDirFingerprint: agyDataDirFingerprint(f3Config),
+    }
+    const f3Service = new AntigravityBridgeService({
+      ctx: { agents: { get: () => undefined, list: () => [] }, logger: { info: () => {}, warn: () => {} } },
+      bridge: f3Bridge,
+      config: f3Config,
+    })
+    const capsForeign = await f3Service.capabilities(f3Agent)
+    f3Bridge.state.owners['conv-f3'] = 'f3-agent'
+    f3Bridge.state.sessionBindings['f3-agent'].agyDataDirFingerprint = '0'.repeat(64)
+    const capsBadFp = await f3Service.capabilities(f3Agent)
+    f3Bridge.state.sessionBindings['f3-agent'].agyDataDirFingerprint = agyDataDirFingerprint(f3Config)
+    const capsOk = await f3Service.capabilities(f3Agent)
+    check(
+      '0.8.0 F3 capabilities omits defaultSessionBinding on foreign owner or fingerprint mismatch',
+      capsForeign.capabilities.defaultSessionBinding === undefined &&
+        capsBadFp.capabilities.defaultSessionBinding === undefined &&
+        capsOk.capabilities.defaultSessionBinding?.conversationId === 'conv-f3',
+    )
+
+    // F4: cancel forwards result.message on success
+    const { job: f4Job } = f3Bridge.beginSend({
+      agentId: 'f3-agent',
+      conversationId: 'conv-f3',
+      workspaceRoot: f3Dir,
+      message: 'hi',
+      requested: {},
+      transport: 'acp',
+    })
+    f4Job.status = 'cancelled'
+    f4Job.stopReason = 'cancelled'
+    f3Bridge.cancelJob = async () => ({ error: null, message: '已成功取消任务', cancelSent: true, settled: true, stopControl: 'acp' })
+    const cancelOut = await f3Service.cancel(f3Agent, { jobId: f4Job.jobId })
+    check('0.8.0 F4 cancel success forwards result.message', cancelOut.ok === true && cancelOut.message === '已成功取消任务', cancelOut.message)
+    f3Bridge.dispose()
+
+    // F5 & F6: implicit unknown_session auto-reset reapplies buildRequested (defaultModel/defaultEffort/title), and newSession:true logs session_binding_rebound
+    const f5Dir = join(baseTemp, 'f5')
+    mkdirSync(f5Dir, { recursive: true })
+    const f5Logs = []
+    const setConfigCalls = []
+    let nextNewConv = 0
+    const f5Config = defaultConfig({
+      agyExecutable: process.execPath,
+      cwd: f5Dir,
+      stateFile: join(f5Dir, 'state.json'),
+      defaultModel: 'gemini-default',
+      defaultEffort: 'high',
+    })
+    const f5SessionOpts = new Map()
+    const f5Logger = { info: (m) => f5Logs.push(String(m)), warn: () => {} }
+    const f5Bridge = new Bridge(
+      { agents: { get: () => undefined, list: () => [] }, logger: f5Logger },
+      f5Config,
+      f5Logger,
+    )
+    f5Bridge.backend = {
+        kind: 'acp',
+        ready: async () => ({ promptCapabilities: {} }),
+        capabilities: () => ({ promptCapabilities: {} }),
+        createSession: async () => {
+          nextNewConv += 1
+          const sid = `conv-f5-${nextNewConv}`
+          const opts = [
+            { id: 'model', category: 'model', currentValue: 'other', options: [{ value: 'gemini-default', name: 'Default' }] },
+            { id: 'effort', category: 'thought_level', currentValue: 'low', options: [{ value: 'high', name: 'High' }] },
+          ]
+          f5SessionOpts.set(sid, opts)
+          return { sessionId: sid, configOptions: opts }
+        },
+        resumeSession: async ({ sessionId }) => {
+          const err = new Error(`unknown session ${sessionId}`)
+          err.code = 'unknown_session'
+          err.phase = 'before_write'
+          throw err
+        },
+        setConfigOption: async (sid, cid, val) => {
+          setConfigCalls.push({ sid, cid, val })
+          const opts = (f5SessionOpts.get(sid) || []).map((o) => (o.id === cid ? { ...o, currentValue: val } : o))
+          f5SessionOpts.set(sid, opts)
+          return { configOptions: opts }
+        },
+        setPermissionDecider: () => {},
+        promptSession: async () => ({ stopReason: 'end_turn' }),
+        cancelSession: async () => {},
+        close: () => {},
+      }
+    f5Bridge.state.owners['conv-f5-stale'] = 'f5-agent'
+    f5Bridge.state.workspaces['conv-f5-stale'] = canonicalWorkspace(f5Dir)
+    f5Bridge.state.sessionBindings['f5-agent'] = {
+      conversationId: 'conv-f5-stale',
+      boundAt: new Date().toISOString(),
+      lastUsedAt: new Date().toISOString(),
+      turnCount: 1,
+      establishedBy: 'new',
+      cwd: canonicalWorkspace(f5Dir),
+      agyDataDirFingerprint: agyDataDirFingerprint(f5Config),
+    }
+    const f5BuildRequested = ({ isCreate }) => ({
+      title: isCreate ? 'Default Title' : '',
+      requested: {
+        model: isCreate ? f5Config.defaultModel : '',
+        effort: isCreate ? f5Config.defaultEffort : '',
+        title: isCreate ? 'Default Title' : '',
+      },
+    })
+    const f5Tx = await f5Bridge.sendWithSessionBinding(
+      {
+        agentId: 'f5-agent',
+        workspaceRoot: f5Dir,
+        conversationId: '',
+        newSession: false,
+        message: 'trigger reset',
+        buildRequested: f5BuildRequested,
+        entrypoint: 'tool',
+      },
+      async (j) => {
+        await f5Bridge.dispatch(j, { message: 'trigger reset', requested: j.requested, cwd: f5Dir })
+        return j
+      },
+    )
+    check(
+      '0.8.0 F5 implicit unknown_session auto-reset reapplies defaultModel/defaultEffort & title',
+      f5Tx.sessionBinding?.action === 'reset' &&
+        f5Tx.title === 'Default Title' &&
+        setConfigCalls.some((c) => c.sid === 'conv-f5-1' && c.cid === 'model' && c.val === 'gemini-default') &&
+        setConfigCalls.some((c) => c.sid === 'conv-f5-1' && c.cid === 'effort' && c.val === 'high'),
+      JSON.stringify({ binding: f5Tx.sessionBinding, title: f5Tx.title, setConfigCalls }),
+    )
+
+    // F6: newSession:true replacing existing binding emits session_binding_rebound with previousConversationId
+    const f6Tx = await f5Bridge.sendWithSessionBinding(
+      {
+        agentId: 'f5-agent',
+        workspaceRoot: f5Dir,
+        conversationId: '',
+        newSession: true,
+        message: 'explicit new session',
+        buildRequested: f5BuildRequested,
+        entrypoint: 'tool',
+      },
+      async (j) => {
+        await f5Bridge.dispatch(j, { message: 'explicit new session', requested: j.requested, cwd: f5Dir })
+        return j
+      },
+    )
+    check(
+      '0.8.0 F6 newSession:true replacing existing binding logs session_binding_rebound with previousConversationId',
+      f6Tx.sessionBinding?.previousConversationId === 'conv-f5-1' &&
+        f5Logs.some((line) => line.includes('session_binding_rebound') && line.includes('"previousConversationId":"conv-f5-1"')),
+      JSON.stringify({ binding: f6Tx.sessionBinding, logs: f5Logs.slice(-3) }),
+    )
+    f5Bridge.dispose()
+  } finally {
+    try { rmSync(baseTemp, { recursive: true, force: true }) } catch {}
   }
 }
 
