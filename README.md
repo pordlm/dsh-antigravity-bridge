@@ -14,7 +14,7 @@
 - **并发隔离与 `agyMaxConcurrentPrompts`**：可选 `per-instance` 独立数据目录与 `--process-per-session` 消除多宿主 `session/new` 冲突，支持全局并发上限。
 - **`antigravity_run` headless 一次性执行**：直接运行 `agy --print --output-format stream-json` 返回文本与用量，不建 job、不写 state、不唤醒。
 - **MCP server 与 `mcpServers` 注入**：向 ACP 会话同源透传经严格校验的 stdio `mcpServers`，并随包提供 fail-closed 只读 stdio MCP server。
-- **原生 provider**：向 DSH 模型选择器注册原生 Gemini provider，通过 `agy acp` 执行增量多轮对话（文本 + 图片输入，图片能力按 agy 协商），与任务 job 独立。
+- **原生 provider**：向 DSH 模型选择器注册原生 Gemini provider，通过 `agy acp` 执行增量多轮对话（文本 + 图片 + 普通文件/文档按 ACP 能力协商直传），与任务 job 独立。
 - **桌面探测 / 桌面备用通道**：支持只读 UIA 窗口探测与 `pin` 固定，显式传 `transport="desktop"` 时走已固定窗口受控派发。
 
 ## 派遣与面板
@@ -28,7 +28,7 @@ Web 面板挂载于 DSH 侧栏，集成 CLI 状态与登录入口、模型目录
 
 1. **任务工具（持久 job）**：通过 11 个 `antigravity_*` 工具派发、等待、读取或取消持久 job；`antigravity_run` 另提供无状态一次性 headless 执行。
 2. **Web 面板（侧栏）**：与任务工具共用同一套 `Bridge`、job、owner 校验、附件 receipt 解析、取消与自动唤醒实现。
-3. **原生 provider**：在 DSH 模型选择器中直接使用 `agy acp` 多轮能力（文本 + 图片），会话账本（`native-sessions.json`）与任务 job（`state.json`）分离管理。
+3. **原生 provider**：在 DSH 模型选择器中直接使用 `agy acp` 多轮能力（文本 + 图片 + 普通文件/文档按 ACP 能力协商直传；不支持的二进制/非 UTF-8 格式明确拒绝），会话账本（`native-sessions.json`）与任务 job（`state.json`）分离管理。
 
 ## 安装与启用
 
@@ -156,7 +156,7 @@ Web 面板挂载于 DSH 侧栏，集成 CLI 状态与登录入口、模型目录
 
 | 错误码 | 触发条件与处置 |
 | --- | --- |
-| `AGY_ACP_ACCEPTANCE_UNKNOWN` | prompt 写出后中断，对端是否受理不明；**禁止自动重发**，先核对对端实际状态再决定是否新建会话。 |
+| `AGY_ACP_ACCEPTANCE_UNKNOWN` | prompt 写出后中断，对端是否受理不明；**同 prompt（同语义 hash）重发仍拒绝、零重发**；原生模型通道收到新消息（不同语义 hash）时按 0.8.4 方案 A 先执行有上限（`MAX_CONSECUTIVE_REBASELINES=3`）且记录原因与次数的 rebaseline 建新 AGY 会话后放行。任务桥 job 仍为一次性不自愈。 |
 | `AGY_ACP_UNSUPPORTED_TOOLS` / `AGY_ACP_PERMISSION_REQUIRED` | 成员会话含未放行承重工具（或不支持的工具历史/角色），或默认 `'reject'` 拒批权限；切零工具预设、改用 `antigravity_send` 或按需调整配置。 |
 | `AGY_ACP_SESSION_BUSY` / `AGY_ACP_RESET_BUSY` | 同会话已有请求在途，或活跃/`inFlight` 时调 `antigravity_reset_session`；等待当前轮结束，勿重发同一 prompt。 |
 | `AGY_ACP_BINDING_UNKNOWN` / `AGY_ACP_WORKSPACE_MISMATCH` / `AGY_ACP_SYSTEM_CHANGED` / `AGY_ACP_REBASELINE_LIMIT_EXCEEDED` | 无绑定无墓碑导入、工作区变更、`system` 变化（末尾无新 `user` 硬拒）或连续重基线超上限 `3`；需新建 DSH 会话。 |
@@ -183,7 +183,7 @@ Web 面板挂载于 DSH 侧栏，集成 CLI 状态与登录入口、模型目录
 
 ## 测试与验证
 
-自动化验证均离线可复现（基于 `scripts/mock-agy-acp.mjs` 与 `AGUIA_FAKE_SCENARIO` 替身驱动；`npm run isolation-test` 为 `offline-test` 别名）。**改前端源码（`client/locale.js`、`client/panel.js`、`lib/web-remote.js`）后必须运行 `node scripts/build-client.mjs` 重建 `client/index.js` bundle**。基线：`offline-test` **464** 例、`headless-test` **53** 例、`tool-call-bridge-test` **64** 例、`desktop-test` **61** 例、`machine-identity-test` **11** 例、`output-check` **11 个工具 / 84 项检查**、`ui-gate` **10 pass / 1 既有失败**。
+自动化验证均离线可复现（基于 `scripts/mock-agy-acp.mjs` 与 `AGUIA_FAKE_SCENARIO` 替身驱动；`npm run isolation-test` 为 `offline-test` 别名）。**改前端源码（`client/locale.js`、`client/panel.js`、`lib/web-remote.js`）后必须运行 `node scripts/build-client.mjs` 重建 `client/index.js` bundle**。基线：`offline-test` **539** 例（含 `native-multimodal-rebaseline-test` **34** 例）、`headless-test` **53** 例、`tool-call-bridge-test` **64** 例、`desktop-test` **61** 例、`machine-identity-test` **11** 例、`output-check` **11 个工具 / 84 项检查**、`ui-gate` **13 pass / 1 已知失败**。
 
 ```powershell
 node scripts/build-client.mjs --check
@@ -206,6 +206,6 @@ node scripts/build-portable.mjs --verify-only
 
 ## 版本与 License
 
-当前版本：**`0.8.3`**。完整变更历史见 [CHANGELOG.md](CHANGELOG.md)。MIT License。
+当前版本：**`0.8.4`**。完整变更历史见 [CHANGELOG.md](CHANGELOG.md)。MIT License。
 
 Copyright (c) 2026 pordlm

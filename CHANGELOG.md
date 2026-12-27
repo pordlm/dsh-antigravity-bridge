@@ -5,6 +5,31 @@ All notable changes to `@pordlm/dsh-antigravity-bridge` will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.4] - 2026-12-28
+
+### Fixed
+
+- **原生 `antigravity-agy-acp` 多模态普通文件/文档直传与 DSH `0.4.0-rc.1` 图片接口修复（`lib/attachments.js`、`lib/model-catalog.js`、`lib/model-adapter.js`、`lib/index.js`）**：
+  - 修复 DSH `0.4.0-rc.1` 下 `imageRequestTarget(provider, model, image)` 签名不符及 `readImageRequest` 缺少 `maxImageBytes`/`imageTargetBytes` 导致图片读取失败（`INVALID_ATTACHMENT_REF` → `AGY_ACP_IMAGE_FAILED`）的两处接口缺陷；统一由 `buildImageRequestTarget()` 生成合法四项正整数目标参数。
+  - 新增普通文件/文档直传 ACP `resource` 块（`uri: dsh-attachment:///sha256%3A.../name`）：支持直传 `FileBlock` 与 DSH `0.4.0-rc.1` `LlmRuntime` 投影句柄双入口提取；宿主回查经 `extractSessionFilesFromSession()` 优先读取 `agent.session.deriveMessages()` 按 `(messageId, blockIndex)` 精确匹配（绝不从 `snapshotEvents()` 复活已被投影移除的附件，回查异常或句柄未匹配时 fail-closed 报错，不解析句柄文本里的本地路径）。
+  - 统一经 `readFileStream` 流式消费至 EOF（完整保留 DSH SHA256 与长度校验），单轮最多 8 个文件、单文件 ≤2 MiB、总计 ≤4 MiB（流式提前截停抛 `AGY_ACP_PROMPT_TOO_LARGE`）。
+  - 严格依据当前活跃 ACP 连接 `initialize` 响应的 `promptCapabilities` 判定能力（不使用过期 catalog 授权）；混合附件先统一预检再读字节，且全部校验与读取移至写入 `inFlight` 与 `saveNativeState()` 之前，避免失败污染会话状态。
+  - 二进制/非 UTF-8 文档（含 `%PDF-`、`PK\x03\x04` ZIP/DOCX、OLE2、GZIP/BZIP2/XZ/7Z/RAR/WASM/ELF 签名与 NUL 字节检测）诚实 fail-closed 抛 `AGY_ACP_UNSUPPORTED_CONTENT` 并记录 `logger.warn`（当前 `agy acp` 1.5.x 尚未实测证明支持 `resource.blob` 二进制直传）。
+  - `lib/model-catalog.js` 的 `inputModalities` 严格保持 `['text', 'image']` 或 `['text']`（遵守 DSH 0.4 枚举，不写入 `'file'`），模型与 provider 描述按 `image` 与 `embeddedContext` 四态准确生成。
+  - `resolveConfig` 与 `lib/index.js` 接通 `logger`，补齐 `AGY_ACP_FILE_UNAVAILABLE`、`AGY_ACP_FILE_FAILED`、`AGY_ACP_ACCEPTANCE_UNKNOWN` 错误码导出。
+- **`acceptance_unknown` 改为消息粒度 rebaseline（`lib/model-adapter.js`，严格 0.8.x 方案 A）**：
+  - 将原生模型通道 `inFlight` 拒绝从 DSH `sessionId` 粒度改为规范化语义 hash 粒度（`messageHash` / `lastUserHash`：按用户消息与块顺序纳入原文本与图片/文件完整 SHA256 `attachmentId`，排除消息 ID、时间、`runtime-context`、动态文件句柄路径、system 提示词与工具声明）。
+  - 存在 `acceptance_unknown` 的 `inFlight` 时：工作区校验优先；工具回复轮、新增为空、仅 `runtime-context`、已提交 ID 重放及同语义 hash 重发（含改变 system/tools）仍硬拒零重发；新消息先按持久化用户边界裁掉旧失败 `u1` 的正文/图片/文件/孤立工具结果，执行单次原子 rebaseline（关闭旧连接、写墓碑、`previous = null` 跳过历史失配分支杜绝双计）建立新 AGY 会话，同时保留完整 `currentHistory` 供后续增量轮对齐。
+  - 保留 `MAX_CONSECUTIVE_REBASELINES = 3` 上限，并在 `session/prompt` 之前落盘 `consecutiveRebaselines`、`rebaselineCount`、`rebaselineHistory` 与 `lastRebaseline`；墓碑保留完整/末消息/旧格式摘要与边界（兼容 0.8.3 遗留 `inFlight.user.hash`，信息不足保守拒），`session/new` 失败、pending 保存失败或重启后仍阻断重发且不双计；正常增量轮清零 `consecutiveRebaselines` 并保留累计 `rebaselineCount`/`rebaselineHistory`。
+  - 四路可观测输出（`native-sessions.json`、`getDiagnostics()`、`getNativeActivity().rebaselines`、`onToolEvents` + `logger.warn`）同步记录每次 rebaseline 的原因与次数。
+  - 同步加锁消除 `activeSessions` 检查与加锁之间的 `await` 竞态。
+
+### Tests & Docs
+
+- 新增 `scripts/native-multimodal-rebaseline-test.mjs`（34 项检查，覆盖 A1–A10 与 M1–M8 及全部顾问边界用例）并接入 `scripts/offline-test.mjs`。
+- 同步更新 `package.json`、`lib/mcp-server.mjs`（`SERVER_VERSION`）、`lib/index.js`（`RELAY_WATCH_CODES`）、`CHANGELOG.md`、`README.md`、`docs/DETAIL.md` 与 `docs/RELAY-GUIDE.md` 至 **`0.8.4`**。
+- 明确范围：不涉及 `0.9.0`，不引入 `agy` 原生 `session/resume` 恢复链路，任务桥 `sessionBindings`（`state.json`）行为不变。
+
 ## [0.8.3] - 2026-12-28
 
 ### Changed

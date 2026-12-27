@@ -2116,6 +2116,8 @@ async function main() {
   {
     const { runCatalogTests } = await import('./catalog-test.mjs')
     await runCatalogTests({ check })
+    const { runNativeMultimodalRebaselineTests } = await import('./native-multimodal-rebaseline-test.mjs')
+    await runNativeMultimodalRebaselineTests({ check })
   }
 
   // 33. Output schema verification across all registered tools.
