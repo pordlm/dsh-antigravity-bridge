@@ -6,7 +6,7 @@ import { AcpClient } from '../lib/acp.js'
 import { resolveHostWorkspace } from '../lib/workspace.js'
 import { createProbeHandler } from './fs-probe-handler.mjs'
 
-const root = resolve('D:/lnu-seat')
+const root = resolve('G:/')
 const out = resolve(root, 'antigravity-bridge/results')
 const sharedData = resolve(root, 'antigravity-bridge/desktop-staging/verification/agy-data')
 const output = resolve(out, 'round2-live-probe.json')

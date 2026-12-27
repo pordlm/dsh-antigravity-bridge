@@ -618,7 +618,7 @@ if (!process.argv.includes('--live')) {
   })
 } else {
   // Authorized live harness: login data copied read-only to TEMP; results contain evidence only.
-  const root = path.resolve('D:/lnu-seat'); const out = path.join(root, 'antigravity-bridge/results/round2-verify.json')
+  const root = path.resolve('G:/'); const out = path.join(root, 'antigravity-bridge/results/round2-verify.json')
   const shared = path.join(root, 'antigravity-bridge/desktop-staging/verification/agy-data')
   const snapshot = () => { const result = []; function walk(dir) { for (const e of readdirSync(dir, { withFileTypes: true })) { const f = path.join(dir, e.name); if (e.isSymbolicLink()) throw Error('shared symlink'); if (e.isDirectory()) walk(f); else { const s = statSync(f); result.push({ path: path.relative(shared, f), size: s.size, mtimeMs: s.mtimeMs }) } } } walk(shared); return result.sort((a, b) => a.path.localeCompare(b.path)) }
   const evidence = { startedAt: new Date().toISOString(), sharedBefore: snapshot(), requests: [], responses: [], turns: [] }

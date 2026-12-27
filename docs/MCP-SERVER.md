@@ -6,7 +6,7 @@
 
 ```powershell
 # 直接跑（默认读取 DSH_AGY_BRIDGE_STATE → $DSH_HOME/antigravity-bridge/state.json → LOCALAPPDATA/dsh/antigravity-bridge/state.json）
-node D:/lnu-seat/antigravity-bridge/plugin/dsh-antigravity-bridge/lib/mcp-server.mjs
+node G:/antigravity-bridge/plugin/dsh-antigravity-bridge/lib/mcp-server.mjs
 ```
 
 客户端配置（以 Claude Desktop 的 `mcpServers` 为例；command 必须是绝对路径，Windows 上建议用正斜杠或双反斜杠）：
@@ -16,7 +16,7 @@ node D:/lnu-seat/antigravity-bridge/plugin/dsh-antigravity-bridge/lib/mcp-server
   "mcpServers": {
     "dsh-antigravity-bridge": {
       "command": "C:/Program Files/nodejs/node.exe",
-      "args": ["D:/lnu-seat/antigravity-bridge/plugin/dsh-antigravity-bridge/lib/mcp-server.mjs"],
+      "args": ["G:/antigravity-bridge/plugin/dsh-antigravity-bridge/lib/mcp-server.mjs"],
       "env": {
         "DSH_AGY_BRIDGE_STATE": "D:/dsh-home/antigravity-bridge/state.json",
         "DSH_AGY_BRIDGE_MCP_TOOLS": "bridge_status,bridge_relay_brief,bridge_list_jobs,bridge_read_job",

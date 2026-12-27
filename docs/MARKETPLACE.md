@@ -45,7 +45,7 @@ node scripts/build-portable.mjs            # 产出 dist/pordlm-dsh-antigravity-
 
 # C. 已部署实例的日常更新（本机）
 #    junction: D:\dsh-home\profiles\web\node_modules\dsh-agy-bridge
-#    → D:\lnu-seat\antigravity-bridge\desktop-staging\verification\releases\web-local-0.3.0\package
+#    → G:\antigravity-bridge\desktop-staging\verification\releases\web-local-0.3.0\package
 ```
 
 要求（写进条目）：

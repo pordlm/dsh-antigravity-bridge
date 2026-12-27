@@ -6,7 +6,7 @@ import { resolveHostWorkspace, canonicalWorkspace } from '../lib/workspace.js'
 import { Bridge, defaultConfig } from '../lib/bridge.js'
 import { AcpClient } from '../lib/acp.js'
 import { createProbeHandler } from './fs-probe-handler.mjs'
-const fixtures = resolve('D:/lnu-seat/antigravity-bridge/results')
+const fixtures = resolve('G:/antigravity-bridge/results')
 const temp = mkdtempSync(join(fixtures, 'round1-fixture-'))
 const root = join(temp,'root'), other = join(temp,'other')
 mkdirSync(root); mkdirSync(other)

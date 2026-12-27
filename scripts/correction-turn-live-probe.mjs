@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { AgyAcpAdapter, TOOL_BRIDGE_CORRECTION } from '../lib/model-adapter.js'
 
 const CASE_NAME = 'LIVE_CORRECTION_TEXT_MATCH'
-const repoRoot = resolve('D:/lnu-seat/antigravity-bridge')
+const repoRoot = resolve('G:/antigravity-bridge')
 const defaultExe = join(repoRoot, 'desktop-staging', 'verification', 'official-cli', 'agy.exe')
 const defaultShared = join(repoRoot, 'desktop-staging', 'verification', 'agy-data')
 const agyExecutable = process.env.AGY_EXECUTABLE || defaultExe
