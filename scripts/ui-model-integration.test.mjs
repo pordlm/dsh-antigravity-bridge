@@ -44,10 +44,13 @@ function sha256(value) {
 
 function scopeDir() {
   const candidates = []
-  if (process.env.DSH_INSTALL_DIR) candidates.push(path.resolve(process.env.DSH_INSTALL_DIR, '..', '..'))
+  if (process.env.DSH_INSTALL_DIR) {
+    const dir = path.resolve(process.env.DSH_INSTALL_DIR)
+    candidates.push(dir, path.resolve(dir, '..'), path.resolve(dir, '..', '..'))
+  }
   const root = 'D:/dsh-data/versions'
   if (existsSync(root)) {
-    for (const entry of ['0.2.2-rc.5']) candidates.push(path.join(root, entry, 'node_modules', '@deepseek-ai'))
+    for (const entry of ['0.4.0-rc.1']) candidates.push(path.join(root, entry, 'node_modules', '@deepseek-ai'))
   }
   for (const candidate of candidates) {
     if (existsSync(path.join(candidate, 'dsh-llm', 'package.json'))) return candidate
@@ -135,13 +138,14 @@ async function bootHost() {
   const { Context } = await load('@deepseek-ai/cordis')
   const packages = [
     ['@deepseek-ai/dsh-llm', {}],
-    ['@deepseek-ai/dsh-session', {}],
+    ['@deepseek-ai/dsh-session-store', {}],
+    ['@deepseek-ai/dsh-session-data-persisted', {}],
     ['@deepseek-ai/dsh-session-projection', {}],
     ['@deepseek-ai/dsh-agent', {}],
     ['@deepseek-ai/dsh-tools', {}],
-    ['@deepseek-ai/dsh-tool-executor-native', {}],
-    ['@deepseek-ai/dsh-system-prompt', {}],
-    ['@deepseek-ai/dsh-agent-loop', { agents: [] }],
+    ['@deepseek-ai/dsh-tool-registry-native', {}],
+    ['@deepseek-ai/dsh-system-prompt', { personaPrefix: '' }],
+    ['@deepseek-ai/dsh-agent-loop', {}],
   ]
   const ctx = new Context()
   for (const [name, config] of packages) {
@@ -815,7 +819,7 @@ test('preset helper installs the tool-scope row instead of inheriting global too
       return typeof dispose === 'function' ? dispose : () => {}
     },
     tools: {
-      view: () => ({ restrictableNames: new Set(['bridge_send', 'bridge_read']) }),
+      getAll: () => [{ name: 'bridge_send' }, { name: 'bridge_read' }, { name: 'run_code' }],
       restrict(filter) {
         restrictions.push(filter)
         return () => {}

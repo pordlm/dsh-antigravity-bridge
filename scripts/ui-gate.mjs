@@ -10,9 +10,11 @@ process.stderr.write(run.stderr || '')
 const output = run.stdout || ''
 // The fake transport gained a paired unregister for onNotification/onRequest
 // (the adapter now detaches per-turn handlers), which shifted the known
-// assertion 10 lines down. The gate still requires the exact same file, column
-// and message; only the recorded line moved.
-const knownLine = 874
+// assertion 10 lines down. Updating the integration host to DSH 0.4 and
+// resolving DSH_INSTALL_DIR to the package directory added four more lines.
+// The gate still requires the exact same file, column and message; only the
+// recorded line moved.
+const knownLine = 878
 const expectedTitle = 'client bundle registers its panel, upload-capable remote, and file uploader at the session slot'
 const failures = [...output.matchAll(/^not ok \d+ - (.+)$/gm)]
 const knownBlock = output.slice(output.indexOf('not ok ')).split(/^1\.\./m)[0]
@@ -23,6 +25,6 @@ const accepted = !run.error && run.status === 1 && failures.length === 1 && fail
   && /actual: 'main'/.test(knownBlock) && /expected: 'conversation\.composer\.dock'/.test(knownBlock)
   && new RegExp(`ui-model-integration\\.test\\.mjs:${knownLine}:10`).test(knownBlock)
 if (!accepted) {
-  console.error('UI gate FAILED: expected exactly the unchanged known slot assertion, 10 pass / 1 fail; any other result is rejected.')
+  console.error('UI gate FAILED: expected exactly the unchanged known slot assertion, 13 pass / 1 fail; any other result is rejected.')
   process.exitCode = 1
 } else console.log('UI gate PASS: 13 pass / 1 unchanged known slot assertion; no new failures.')

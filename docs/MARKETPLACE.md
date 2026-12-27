@@ -50,7 +50,7 @@ node scripts/build-portable.mjs            # 产出 dist/pordlm-dsh-antigravity-
 
 要求（写进条目）：
 
-- DSH ≥ 0.2.0-0（`engines.dsh`），Node ≥ 22。
+- DSH ≥ 0.4.0-rc.1（`engines.dsh`），Node ≥ 22。
 - 本机已安装并登录 **Antigravity CLI**（`agy` 在 PATH，或配置 `agyExecutable`）。
 - 必须重启 DSH 或执行热重载后，`antigravity_*` 11 个工具与面板才出现（`cordis.patch.yml` 两个 `insert` 都生效）。
 - 首次使用建议先跑 `antigravity_config`（只读）确认 `capabilities`、`isolation`、`mcp` 三段输出，再 `antigravity_send`。

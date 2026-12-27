@@ -5,6 +5,15 @@ All notable changes to `@pordlm/dsh-antigravity-bridge` will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.3] - 2026-12-28
+
+### Changed
+
+- **适配 DSH `0.4.0-rc.1` 的工具作用域 API（`preset/tool-scope.js`）**：旧的内部 `tools.view()` 已移除；零工具预设改为在 `apply()` 中经 `ctx.tools.getAll()` 枚举当前可见工具，并对全部名字调用 `ctx.tools.restrict({ deny })` 屏蔽（跳过 `restrict()` 保留的 PTC 入口名 `run_code`）。不引入 `@deepseek-ai/dsh-scope` 依赖，避免私有作用域 Symbol 出现双副本；预设在自身作用域内保持零工具，根上下文与其他代理的工具不受影响，作用域释放后限制自动撤销。
+- `engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh-llm"]` 由旧的多段范围改为 `>=0.4.0-rc.1`：0.8.3 仅在 DSH `0.4.0-rc.1` 上验证，旧版 0.2.x / 0.3.x 不再声明兼容。
+- 开发门禁：`scripts/ui-model-integration.test.mjs` 的测试宿主迁移到 0.4 插件组合（`dsh-session-store` / `dsh-session-data-persisted` / `dsh-tool-registry-native`），并按 `DSH_INSTALL_DIR` 解析 `@deepseek-ai` 目录；`scripts/ui-gate.mjs` 仅把已知 slot 断言的记录行号从 874 更新为 878，结果仍为 13 pass / 1 已知失败。
+- 版本号 `0.8.2` → `0.8.3`。
+
 ## [0.8.2] - 2026-12-08
 
 ### Fixed
@@ -277,4 +286,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - 修复重放时跳过 assistant reasoning 块、内联思考隔离及面板文案与样式打磨（来自未打 tag 提交 `6a9bb56`）。
-

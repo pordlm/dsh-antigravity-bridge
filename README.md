@@ -36,7 +36,7 @@ Web 面板挂载于 DSH 侧栏，集成 CLI 状态与登录入口、模型目录
 2. 作为 DSH bundle 安装后，`cordis.patch.yml` 注入 `antigravity-bridge`（主插件）与 `antigravity-bridge-preset`（配套零工具预设）两个条目。
 3. 自 `0.5.1` 起，`package.json` 的 `files` 必须包含 `lib/uia-driver.ps1`，否则发布包缺少桌面 UIA 驱动（触发 `desktop_driver_missing`）。
 4. 启用或更新 bundle 后需执行一次热重载（先关闭该 bundle 再重新开启），使最新配置与代码生效。
-5. 宿主兼容 DSH `0.2.x`（含 `0.2.2-rc.5`）；`0.3.0-rc.x` 落在兼容带内但**未验证**，不代表支持 `0.3` 正式版（`engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh-llm"]` 同范围）。
+5. 宿主兼容 DSH `>=0.4.0-rc.1`（当前在 `0.4.0-rc.1` 上验证）；旧的 `0.2.x` / `0.3.x` 不在本版本兼容范围内（`engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh-llm"]` 同范围）。
 
 ```yaml
 - insert:
@@ -206,7 +206,6 @@ node scripts/build-portable.mjs --verify-only
 
 ## 版本与 License
 
-当前版本：**`0.8.0`**。完整变更历史见 [CHANGELOG.md](CHANGELOG.md)。MIT License。
+当前版本：**`0.8.3`**。完整变更历史见 [CHANGELOG.md](CHANGELOG.md)。MIT License。
 
 Copyright (c) 2026 pordlm
-
